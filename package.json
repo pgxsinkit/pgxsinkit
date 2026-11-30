@@ -113,10 +113,10 @@
     "drizzle-orm": "rc",
     "drizzle-seed": "rc",
     "hono": "4.13.23",
-    "postgres": "4.1.1",
+    "postgres": "4.2.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "tsrs": "7.1.0-beta.tsrs5",
+    "tsrs": "7.1.0-beta.tsrs6",
     "typescript": "^7.0.2",
     "vite": "8.4.0",
     "zod": "4.6.7"
