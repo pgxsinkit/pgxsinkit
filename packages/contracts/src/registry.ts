@@ -1185,7 +1185,6 @@ export function defineSyncRegistry<const TRegistry extends { [TKey in keyof TReg
       validateSyncTableEntry(entry as SyncTableEntry<AnyPgTable>);
     }
     validateRegistryTableUniqueness(input.tables);
-    validateRegistryShapeKeyUniqueness(input.tables);
     validateRegistryLocalIndexNames(input.tables);
     validateRegistryLifecycleGroups(input.tables);
     validateStorageDeclaration(input.storage);
@@ -1284,20 +1283,18 @@ function validateRegistryLocalIndexNames(registry: SyncTableRegistry) {
 /**
  * A registry must not expose the same PUBLIC `shapeKey` twice. This is a DISTINCT identity from the
  * local table checked by {@link validateRegistryTableUniqueness}: `shapeKey` is what a subscription
- * request names on the wire and what the control plane resolves an entry by (`resolveEntryByShapeKey`
- * is first-match), while the local identity is the pgwasm table a client reads into. They coincide by
- * default (`shapeKey` falls back to `tableName`), so the local check already covers the common case,
- * and read projections over one physical table stay legal because `as` yields a distinct value for
- * BOTH identities. The only way to collide here is an EXPLICIT `shape.shapeKey` that diverges from the
- * table name: two such entries would leave the second permanently unreachable, silently served the
- * first's shape (and therefore the first's row filter). Write-only entries carry no shape and are
- * skipped — they are not publicly requestable. Fails closed at module-eval, for every consumer.
+ * request names on the wire, while the local identity is the pgwasm table a client reads into.
+ * Schema qualification may make a default key collide with an explicitly declared key. Check the
+ * effective keys, including qualified defaults, before publishing the registry.
  */
-function validateRegistryShapeKeyUniqueness(registry: SyncTableRegistry) {
+function validateRegistryShapeKeyUniqueness(
+  registry: SyncTableRegistry,
+  shapeFor: (entry: SyncTableEntry) => ShapeSpec | undefined = (entry) => entry.shape,
+) {
   const declaredBy = new Map<string, string>();
 
   for (const [key, entry] of Object.entries(registry)) {
-    const shape = (entry as SyncTableEntry<AnyPgTable>).shape;
+    const shape = shapeFor(entry);
     if (shape === undefined) continue;
 
     const firstKey = declaredBy.get(shape.shapeKey);
@@ -1305,9 +1302,8 @@ function validateRegistryShapeKeyUniqueness(registry: SyncTableRegistry) {
     if (firstKey !== undefined) {
       throw new Error(
         `shapeKey "${shape.shapeKey}" is declared by two registry entries ("${firstKey}" and "${key}"): ` +
-          `a duplicate shapeKey makes the second entry unreachable — the control plane resolves a ` +
-          `subscription by shapeKey and would serve the first entry's shape. Give each entry a unique ` +
-          `shape.shapeKey, or use defineReadProjection (a distinct "as") for a second shape over one table.`,
+          `give each entry a unique shape.shapeKey, or use defineReadProjection (a distinct "as") ` +
+          `for a second shape over one table.`,
       );
     }
 
@@ -1492,9 +1488,11 @@ export function attachSyncRegistrySchema<TRegistry extends SyncTableRegistry>(re
   const normalizedSchema = normalizeSchemaName(schema);
 
   if (!normalizedSchema) {
+    validateRegistryShapeKeyUniqueness(registry);
     return registry;
   }
 
+  const qualifiedShapes = new Map<SyncTableEntry, ShapeSpec>();
   for (const entry of Object.values(registry)) {
     const tableSchema = getTableConfig(entry.table).schema ?? "public";
 
@@ -1504,28 +1502,37 @@ export function attachSyncRegistrySchema<TRegistry extends SyncTableRegistry>(re
       );
     }
 
-    if (!entry.shape) {
+    const { shape } = entry;
+    if (!shape) {
       continue;
     }
 
     const qualify = (name: string) => (name.includes(".") ? name : `${normalizedSchema}.${name}`);
-    const qualifiedTableName = `${normalizedSchema}.${entry.shape.tableName}`;
-    entry.shape = {
-      ...entry.shape,
+    const separator = shape.tableName.indexOf(".");
+    if (separator !== -1 && shape.tableName.slice(0, separator) !== normalizedSchema) {
+      throw new Error(`Registry schema ${normalizedSchema} does not match shape table ${shape.tableName}`);
+    }
+    const qualifiedTableName = qualify(shape.tableName);
+    qualifiedShapes.set(entry, {
+      ...shape,
       // A read projection sets physicalTable to the owner's (bare) physical name; qualify it the same
       // way the owner's own target is qualified, so both shapes hit one schema-qualified table on egress.
       // An owner (no physicalTable) qualifies its own tableName. An already-qualified value is left as-is.
-      physicalTable: entry.shape.physicalTable ? qualify(entry.shape.physicalTable) : qualifiedTableName,
-      ...(entry.shape.shapeKey === entry.shape.tableName ? { shapeKey: qualifiedTableName } : {}),
-    };
+      physicalTable: shape.physicalTable ? qualify(shape.physicalTable) : qualifiedTableName,
+      ...(shape.shapeKey === shape.tableName ? { shapeKey: qualifiedTableName } : {}),
+    });
   }
 
+  validateRegistryShapeKeyUniqueness(registry, (entry) => qualifiedShapes.get(entry));
   Object.defineProperty(registry, syncRegistrySchemaSymbol, {
     value: normalizedSchema,
     enumerable: false,
     configurable: false,
     writable: false,
   });
+  for (const [entry, shape] of qualifiedShapes) {
+    entry.shape = shape;
+  }
 
   return registry;
 }

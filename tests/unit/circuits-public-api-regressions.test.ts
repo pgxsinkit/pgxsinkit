@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 
-import { text, uuid } from "drizzle-orm/pg-core";
+import { pgSchema, text, uuid } from "drizzle-orm/pg-core";
 
 import { openSubscriptionSession } from "@pgxsinkit/client";
 import { defineSyncRegistry, defineSyncTable, DENY_ALL_PREDICATE, p, type StreamEnvelope } from "@pgxsinkit/contracts";
 import {
   type CircuitsEngineClient,
+  compileShapeRequest,
   createReleaseHandler,
   createStreamGate,
   createSubscribeHandler,
@@ -144,6 +145,42 @@ test("defineSyncRegistry refuses duplicate public shapeKey values", () => {
 
   expect(thrown).toBeInstanceOf(Error);
   expect(String(thrown)).toMatch(/shapeKey.*duplicate|duplicate.*shapeKey/i);
+  expect(() =>
+    compileShapeRequest({ first, second }, { shapeKey: "duplicate-shape", claims: { sub: "reader" } }),
+  ).toThrow(/shapeKey "duplicate-shape" is declared by multiple registry entries/);
+});
+
+test("defineSyncRegistry refuses a shapeKey collision introduced by schema qualification", () => {
+  const schema = pgSchema("app");
+  const first = defineSyncTable({
+    schema,
+    tableName: "first_table",
+    makeColumns: () => ({ id: uuid("id").primaryKey() }),
+    mode: "readonly",
+  });
+  const second = defineSyncTable({
+    schema,
+    tableName: "second_table",
+    makeColumns: () => ({ id: uuid("id").primaryKey() }),
+    mode: "readonly",
+    shape: { shapeKey: "app.first_table" },
+  });
+
+  expect(() => defineSyncRegistry({ schema: "app", tables: { first, second } })).toThrow(
+    /shapeKey "app.first_table" is declared by two registry entries \("first" and "second"\)/,
+  );
+  expect(first.shape?.shapeKey).toBe("first_table");
+
+  const third = defineSyncTable({
+    schema,
+    tableName: "third_table",
+    makeColumns: () => ({ id: uuid("id").primaryKey() }),
+    mode: "readonly",
+    shape: { shapeKey: "first_table" },
+  });
+  const qualified = defineSyncRegistry({ schema: "app", tables: { first, third } });
+  expect(qualified.first.shape?.shapeKey).toBe("app.first_table");
+  expect(qualified.third.shape?.shapeKey).toBe("first_table");
 });
 
 test("closing a public subscription session releases its engine shape claim", async () => {

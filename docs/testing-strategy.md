@@ -83,6 +83,11 @@ pre-commit check. Now:
 
 The `attachSyncClient` / `defineSyncWorker` bridge (ADR-0032) evolved during the July 2026 implementation; the notes below record the resulting contract so coverage stays anchored to current behavior.
 
+`desync` and `discardEphemeral` clear the stopped group's catch-up readiness in the status snapshot.
+`groupReady` waits for the next catch-up in both existing and newly attached tabs, and the worker
+broadcasts a fresh `groupReady` event when it lands. Coverage lives in `tests/unit/client-lazy-facade.test.ts`
+and `tests/unit/worker-one-shot-reads.test.ts`.
+
 Under **ADR-0049** the SharedWorker is always the attach point but is no longer always the engine home: where the engine runs is a runtime capability decision, never a consumer knob. Under the default `storage.backend: "opfs"` an **unconditional** real `createSyncAccessHandle` probe (never method-presence) runs at boot and selects **SW-direct** (`shared-worker`: the engine boots in the SharedWorker itself, WebKit today) or **elected** (`elected-worker`: the SharedWorker is router-only and the engine boots in a tab-spawned dedicated worker holding the handles, Chromium/Firefox). The one opt-out is the registry declaration `storage.backend: "idbfs"`, which forces the in-SharedWorker IDB engine and skips the probe. Both capability paths must stay tested; the unit lanes below exercise them off-browser, and the engine CORE (`SyncWorkerHost.connect`, live queries, journal, convergence) runs unchanged in either home.
 
 - The attach (worker-attached) client now **proxies one-shot Drizzle reads and `ensureSynced`**. `query` / `queryRow` / `queryRaw` / `queryRawRow` compile a read to SQL on the tab (its `drizzle` runs over a bridge executor) and route it to the worker; `ensureSynced([keys])` starts the named lazy groups on the shared engine.
@@ -657,6 +662,9 @@ test:
   on the next delivered batch (`onSyncActivity`). Coverage: `tests/unit/client-sync-reset.test.ts` (the
   status machine) and `tests/unit/circuits-subscribe.test.ts` + `tests/unit/circuits-group-sync.test.ts`
   (the classification and the retry).
+- The subscribe-handler tests also check the host diagnostic for an engine refusal and the retryable
+  503 when the host reporter fails. The schema-qualified integration case subscribes to identically
+  named tables in two schemas and checks both the initial snapshot and subsequent writes in pgwasm.
 - **The read-silence watchdog** (`readSilenceMs`, default 45s). A connection that dies by HANGING (a
   physically pulled cable mid-long-poll) settles no attempt and fails no subscribe, so it produces no
   signal at all — and a runtime that reached `ready` this session kept claiming "up to date" for the whole

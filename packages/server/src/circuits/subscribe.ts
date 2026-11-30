@@ -55,6 +55,28 @@ export interface SubscribeResult {
   denied: DeniedSubscription[];
 }
 
+/** Operator context for a shape-registration refusal at subscribe. */
+export interface SubscribeEngineErrorDiagnostic {
+  /** HTTP status from the engine. The subscribe response itself is a 503. */
+  status: number;
+  reason:
+    | "unknown_table"
+    | "unknown_column"
+    | "engine_booting"
+    | "engine_degraded"
+    | "request_refused"
+    | "engine_unavailable";
+  /** Registry key and configured source table of the failed registration. */
+  shapeKey: string;
+  table: string;
+  /** Registered keys among the first 16 requests, deduplicated. */
+  batchShapeKeys: readonly string[];
+  batchSize: number;
+}
+
+/** Reports sanitized operator context. An asynchronous report does not delay the response. */
+export type SubscribeEngineErrorReporter = (diagnostic: SubscribeEngineErrorDiagnostic) => void | Promise<void>;
+
 export interface SubscribeOptions {
   registry: SyncTableRegistry;
   engine: CircuitsEngineClient;
@@ -73,6 +95,70 @@ export interface SubscribeOptions {
   ttlSeconds?: number;
   /** Deployment-supplied runtime params, handed to `rowFilter.customPredicate` as its second argument. */
   params?: Record<string, unknown>;
+  /** Reports engine refusals. The HTTP handler defaults this to `console.error`. */
+  onSubscribeEngineError?: SubscribeEngineErrorReporter;
+}
+
+function subscribeEngineRefusalReason(error: CircuitsEngineError): SubscribeEngineErrorDiagnostic["reason"] {
+  // Engine errors can quote predicate values. Classify a small JSON body using fixed reasons and
+  // keep every byte from the response itself out of the diagnostic.
+  if ((error.status === 400 || error.status === 503) && error.body.length <= 1024) {
+    try {
+      const body = JSON.parse(error.body) as { error?: unknown } | null;
+      if (typeof body?.error === "string") {
+        if (error.status === 400) {
+          if (body.error.startsWith("unknown table '")) return "unknown_table";
+          if (body.error.startsWith("unknown column '")) return "unknown_column";
+        } else {
+          if (body.error.startsWith("engine is still booting")) return "engine_booting";
+          if (body.error.startsWith("degraded: subquery membership effects were lost")) return "engine_degraded";
+        }
+      }
+    } catch {
+      // Upstream proxies can return non-JSON responses. The status is still useful.
+    }
+  }
+  return error.status >= 400 && error.status < 500 ? "request_refused" : "engine_unavailable";
+}
+
+function boundedDiagnosticLabel(value: string): string {
+  const limit = 128;
+  const label = value.slice(0, limit).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
+  return value.length > limit ? `${label}…` : label;
+}
+
+function reportSubscribeEngineError(
+  options: SubscribeOptions,
+  error: CircuitsEngineError,
+  shapeKey: string,
+  table: string,
+  batch: readonly SubscriptionRequest[],
+): void {
+  const report = options.onSubscribeEngineError;
+  if (!report) return;
+  try {
+    const entries = Object.values(options.registry);
+    const keys = new Set<string>();
+    for (const request of batch.slice(0, 16)) {
+      if (
+        typeof request?.shapeKey === "string" &&
+        entries.some((entry) => entry?.shape?.shapeKey === request.shapeKey)
+      ) {
+        keys.add(boundedDiagnosticLabel(request.shapeKey));
+      }
+    }
+    const diagnostic: SubscribeEngineErrorDiagnostic = {
+      status: error.status,
+      reason: subscribeEngineRefusalReason(error),
+      shapeKey: boundedDiagnosticLabel(shapeKey),
+      table: boundedDiagnosticLabel(table),
+      batchShapeKeys: [...keys],
+      batchSize: batch.length,
+    };
+    void Promise.resolve(report(diagnostic)).catch(() => {});
+  } catch {
+    // Diagnostics must preserve the retryable response even if the host reporter throws.
+  }
 }
 
 /**
@@ -339,8 +425,15 @@ export async function subscribeToShapes(
       // two joins, and one id could only ever release one of them.
       const claim = crypto.randomUUID();
 
-      // Deliberately unguarded: see the note above on why an engine fault is not a denial.
-      const handle = await options.engine.createShape({ ...compiled.request, subscription: claim });
+      let handle: CircuitsShapeHandle;
+      try {
+        handle = await options.engine.createShape({ ...compiled.request, subscription: claim });
+      } catch (error) {
+        if (error instanceof CircuitsEngineError) {
+          reportSubscribeEngineError(options, error, request.shapeKey, compiled.request.table, requests);
+        }
+        throw error;
+      }
       assertClaimRecorded(handle, claim);
       // Checked per create rather than once at boot: the lease window is the engine's to report, and
       // this is the only place it is reported. A misconfigured pairing must surface as a 503 on the
@@ -390,6 +483,14 @@ export function createSubscribeHandler(
     resolveAuthClaims?: (request: Request) => Promise<JwtClaims | null> | JwtClaims | null;
   },
 ) {
+  const subscribeOptions: SubscribeOptions = {
+    ...options,
+    onSubscribeEngineError:
+      options.onSubscribeEngineError ??
+      ((diagnostic) => {
+        console.error("[pgxsinkit] subscribe shape registration failed", diagnostic);
+      }),
+  };
   return async function handleSubscribe(request: Request): Promise<Response> {
     let body: { subscriptions?: SubscriptionRequest[] };
     try {
@@ -418,7 +519,7 @@ export function createSubscribeHandler(
 
     let result: SubscribeResult;
     try {
-      result = await subscribeToShapes(options, claims, body.subscriptions, Math.floor(Date.now() / 1000));
+      result = await subscribeToShapes(subscribeOptions, claims, body.subscriptions, Math.floor(Date.now() / 1000));
     } catch (error) {
       // An engine that could not answer is an OUTAGE, and 503 is what keeps the client retrying.
       // Relaying it as a per-subscription denial would tell the client it lost entitlement, and a

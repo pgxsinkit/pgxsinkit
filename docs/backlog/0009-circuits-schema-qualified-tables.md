@@ -1,6 +1,15 @@
 # Circuits keys tables by bare name — schema-bound registries cannot sync on the native path
 
-Status: candidate (blocks native-path cutover for any registry declaring a schema)
+Status: resolved (2026-11-30)
+
+Circuits [ADR-0002](https://github.com/pgxsinkit/circuits/blob/main/docs/adr/0002-table-identity-qualified.md)
+established `schema.table` as the native table identity, with bare names accepted for `public`.
+The toolkit now passes through non-public targets for read shapes, projections and subquery tables.
+Public targets keep their existing spelling in toolkit requests and authorization fingerprints.
+`tests/integration/schema-qualified.integration.test.ts` observes two same-named tables through
+the toolkit and Circuits during snapshot and live sync.
+
+## Original report
 
 Found 2026-08-20 while building [ADR-0055](../adr/0055-circuits-native-sync-core.md)'s control
 plane. The shape compiler refuses a schema-qualified target rather than sending a name the engine

@@ -1,3 +1,4 @@
+import { getTableName, getTableSchema } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/pg-core";
 
 import {
@@ -46,30 +47,29 @@ export type CompiledShapeRequest =
  * Resolve the entry a request selects by its **`shapeKey`** — not by table name, since several
  * shapes (a read projection and its owner) legitimately read one physical table under distinct keys.
  * Schema qualification is significant. Returns undefined when nothing declares that key, and the
- * caller fails closed.
+ * caller fails closed. An ambiguous key is a registry configuration error.
  */
 export function resolveEntryByShapeKey(registry: SyncTableRegistry, shapeKey: string): SyncTableEntry | undefined {
-  return Object.values(registry).find((entry) => entry?.shape?.shapeKey === shapeKey);
+  const matches = Object.values(registry).filter((entry) => entry?.shape?.shapeKey === shapeKey);
+  if (matches.length > 1) {
+    throw new Error(`shapeKey "${shapeKey}" is declared by multiple registry entries`);
+  }
+  return matches[0];
 }
 
-/**
- * The physical table the engine reads.
- *
- * Circuits introspects `information_schema` with `table_schema = 'public'` and keys its tables by
- * bare name, so a schema-qualified registry target has no engine-side spelling. Rather than send a
- * name that would 404 deep inside shape creation, refuse here with the reason — a real limitation of
- * the engine, tracked against the fork, not something the control plane can paper over.
- */
-function resolveShapeTarget(shape: ShapeSpec): { table: string } | { refusal: string } {
+/** The physical table the engine reads. Keep public requests in their existing fingerprint form. */
+function resolveShapeTarget(entry: SyncTableEntry, shape: ShapeSpec): string {
+  const schema = getTableSchema(entry.table);
+  // A dot in a Drizzle identifier is literal but the native API treats it as a table separator.
+  if (getTableName(entry.table).includes(".") || schema?.includes(".")) {
+    throw new Error(`shape "${shape.shapeKey}" has a dot in a Postgres schema or table identifier`);
+  }
   const target = shape.physicalTable ?? shape.tableName;
-  if (!target.includes(".")) return { table: target };
-  const [schema] = target.split(".");
-  if (schema === "public") return { table: target.slice("public.".length) };
-  return {
-    refusal:
-      `shape "${shape.shapeKey}" reads "${target}", but the engine introspects the public schema ` +
-      `only and names tables bare — a non-public target has no shape it can be created under.`,
-  };
+  const separator = target.indexOf(".");
+  if (separator !== -1) {
+    return target.startsWith("public.") && target.lastIndexOf(".") === separator ? target.slice(separator + 1) : target;
+  }
+  return schema === undefined || schema === "public" ? target : `${schema}.${target}`;
 }
 
 /**
@@ -110,9 +110,6 @@ export function compileShapeRequest(registry: SyncTableRegistry, request: ShapeR
     return { outcome: "deny", reason: `no shape declares shapeKey "${request.shapeKey}"` };
   }
 
-  const target = resolveShapeTarget(shape);
-  if ("refusal" in target) return { outcome: "deny", reason: target.refusal };
-
   const tier = readShapeTier(shape);
   const subject =
     tier === "shared" ? scopePredicate(shape, request.scope) : privatePredicate(shape, request.claims, request.params);
@@ -129,7 +126,7 @@ export function compileShapeRequest(registry: SyncTableRegistry, request: ShapeR
     outcome: "create",
     tier,
     request: {
-      table: target.table,
+      table: resolveShapeTarget(entry, shape),
       ...(where !== undefined ? { where } : {}),
       ...(columns !== undefined ? { columns } : {}),
     },

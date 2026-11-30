@@ -26,7 +26,7 @@ Rules:
 - [0006 — Revisit making strict (non-relaxed) durability the default again](0006-restore-strict-durability-default.md) — parked
 - [0007 — OPFS storage model (two-tier VFS, Safari open-file ceiling)](0007-opfs-storage-model.md) — candidate
 - [0008 — Lazy ephemeral schema at activation (split the all-mutations view first)](0008-lazy-ephemeral-schema-at-activation.md) — candidate
-- [0009 — Circuits keys tables by bare name (schema-bound registries)](0009-circuits-schema-qualified-tables.md) — candidate
+- [0009 — Circuits keys tables by bare name (schema-bound registries)](0009-circuits-schema-qualified-tables.md) — resolved
 - [0010 — Mid-session shape reset (stream gone under a live read)](0010-mid-session-shape-reset.md) — done (2026-08-22)
 - [0011 — A lost flip batch drains the convergence barrier](0011-lost-flip-batches-drain-the-barrier.md) — promoted → adr/0056
 - [0012 — durable-streams needs a persistent volume before staging](0012-durable-streams-staging-persistence.md) — candidate
@@ -34,8 +34,8 @@ Rules:
 - [0014 — A cross-stream commit fence (live cross-shape atomicity)](0014-cross-stream-commit-fence.md) — candidate
 - [0015 — Entitlement gain is not surfaced mid-session (a re-mint only narrows)](0015-entitlement-gain-mid-session.md) — candidate
 - [0016 — Runtime `params` are declared end to end and wired nowhere](0016-runtime-params-wired-nowhere.md) — candidate
-- [0017 — `shapeKey` uniqueness is checked before schema qualification](0017-shapekey-uniqueness-after-qualification.md) — candidate
-- [0018 — The subscribe route answers 503 and drops the engine's reason](0018-subscribe-503-drops-engine-error.md) — candidate
-- [0019 — Group catch-up readiness never clears on revert](0019-group-readiness-never-clears-on-revert.md) — candidate
+- [0017 — `shapeKey` uniqueness is checked before schema qualification](0017-shapekey-uniqueness-after-qualification.md) — resolved
+- [0018 — The subscribe route answers 503 and drops the engine's reason](0018-subscribe-503-drops-engine-error.md) — resolved
+- [0019 — Group catch-up readiness never clears on revert](0019-group-readiness-never-clears-on-revert.md) — resolved (2026-11-30)
 - [0020 — `@pgxsinkit/pgwasm-c`'s published types import its TypeScript source](0020-pgwasm-c-types-import-its-source.md) — candidate
 - [0021 — UTF-8 length undercounts before a lone low surrogate](0021-utf8-length-before-lone-low-surrogate.md) — resolved (2026-10-31)

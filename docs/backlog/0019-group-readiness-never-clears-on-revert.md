@@ -1,6 +1,6 @@
 # 0019 — Group catch-up readiness never clears when a group is reverted
 
-Status: candidate (recorded 2026-09-11)
+Status: resolved (2026-11-30)
 Opened: 2026-09-11 · Area: `packages/client/src/index.ts` (`onGroupReady`, the shared `desync` /
 `discardEphemeral` revert path), `packages/client/src/circuits/group-sync.ts` (`stopGroup`),
 `packages/client/src/worker/define-sync-worker.ts` (`seenReadyGroups`),
@@ -9,10 +9,9 @@ Reopen trigger: the first consumer that reverts a lazy group and then awaits `gr
 `status.groups`) for the re-activation — a hydration gate that flashes "ready" over an empty
 re-catching-up relation is the symptom.
 
-## The fact
+## Finding
 
-A group's catch-up readiness is recorded in four places and cleared in none of them when the group
-is stopped.
+Stopping a group reset its runtime catch-up promise while leaving its reported readiness in place.
 
 - `onGroupReady` sets `status.groups[groupKey] = true` and never writes `false`. The revert path
   (`desync` / `discardEphemeral` → `stopGroup`) stops the stream, clears the persisted lazy
@@ -31,16 +30,16 @@ is stopped.
 So: in-process `groupReady` is right, `status.groups` is stale everywhere, and the worker-attached
 `groupReady` inherits the staleness as a wrong answer rather than a stale field.
 
-## The fix
+## Resolution
 
-- Clear the flag where the group is stopped: drop `status.groups[groupKey]` (or set it `false`) in
-  the revert path, so the status snapshot means what it says.
-- Clear the worker's `seenReadyGroups` entry for the group at the same moment, so the next catch-up
-  re-broadcasts a `groupReady` edge.
-- Give the tab a way to drop its `readyGroups` entry — the honest carrier is the status snapshot
-  itself (a `groups` map whose absent/false entry is authoritative), not a new event.
-- Its own tests: a revert-then-reactivate case in the in-process lazy-facade suite and in the worker
-  bridge suite, asserting `groupReady` goes pending again in both modes.
+`desync` and `discardEphemeral` publish `false` for a previously ready group as soon as its runtime
+stops. The worker reconciles its broadcast deduplication against each status snapshot, and tabs
+fold the full snapshot before calling `onStatusChange`. The next catch-up marks the group ready
+again and emits a fresh `groupReady` event.
+
+The in-process lazy facade and the worker bridge hold reactivation catch-up open to verify the
+readiness transition. The bridge cases cover `desync` and `discardEphemeral` in both an existing
+tab and one attaching during the held catch-up.
 
 ## Not to be confused with
 
@@ -49,9 +48,3 @@ the worker's own client for every registry key, and `stopGroup` does reset what 
 reverted group reads `false` on the tab immediately (covered in `tests/unit/worker-one-shot-reads.test.ts`).
 That is also why the fix above must not be attempted by reusing the snapshot — the two answer
 different questions.
-
-## Reopen trigger
-
-A consumer awaiting `groupReady` across a revert, or any report of a hydration gate resolving
-instantly over a relation that is still catching up. Until then this is a candidate: the destructive
-half is correct, and only the readiness REPORTING is stale.

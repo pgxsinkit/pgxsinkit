@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 
-import { getTableConfig } from "drizzle-orm/pg-core";
+import { getTableConfig, pgSchema, uuid } from "drizzle-orm/pg-core";
 
-import type { SyncTableRegistry } from "@pgxsinkit/contracts";
+import { defineSyncTable, type SyncTableRegistry } from "@pgxsinkit/contracts";
 import {
   demoMembershipSyncRegistry,
   demoSyncRegistry,
@@ -73,7 +73,33 @@ describe("resolveCircuitsPgTables", () => {
   });
 
   it("lets PGXSINKIT_CIRCUITS_PG_TABLES win when set", () => {
-    expect(resolveCircuitsPgTables({ PGXSINKIT_CIRCUITS_PG_TABLES: "beta,alpha" })).toEqual(["alpha", "beta"]);
+    expect(resolveCircuitsPgTables({ PGXSINKIT_CIRCUITS_PG_TABLES: "items,app.items" })).toEqual([
+      "app.items",
+      "items",
+    ]);
+  });
+
+  it("derives both public and qualified targets from the physical registry tables", () => {
+    const makeColumns = () => ({ id: uuid("id").primaryKey() });
+    const publicItems = defineSyncTable({ tableName: "items", makeColumns, mode: "readonly" });
+    const privateItems = defineSyncTable({
+      schema: pgSchema("app"),
+      tableName: "items",
+      makeColumns,
+      mode: "readonly",
+    });
+    expect(resolveCircuitsPgTables({}, { publicItems, privateItems })).toEqual(["app.items", "items"]);
+  });
+
+  it("rejects a dot or comma in a physical table name", () => {
+    for (const tableName of ["app.items", "app,items"]) {
+      const entry = defineSyncTable({
+        tableName,
+        makeColumns: () => ({ id: uuid("id").primaryKey() }),
+        mode: "readonly",
+      });
+      expect(() => resolveCircuitsPgTables({}, { entry })).toThrow(/dots and commas are separators/);
+    }
   });
 
   it("normalizes an override the same way — trimmed, sorted, de-duplicated", () => {
@@ -88,9 +114,12 @@ describe("resolveCircuitsPgTables", () => {
     expect(resolveCircuitsPgTables({ PGXSINKIT_CIRCUITS_PG_TABLES: "   " })).toEqual(expectedTables);
   });
 
-  it("refuses `*` — the one value that would make the engine replicate everything in public", () => {
+  it("refuses wildcards that would make the engine replicate every table in a schema", () => {
     expect(() => resolveCircuitsPgTables({ PGXSINKIT_CIRCUITS_PG_TABLES: "*" })).toThrow(/must name tables explicitly/);
     expect(() => resolveCircuitsPgTables({ PGXSINKIT_CIRCUITS_PG_TABLES: "todos,*" })).toThrow(
+      /must name tables explicitly/,
+    );
+    expect(() => resolveCircuitsPgTables({ PGXSINKIT_CIRCUITS_PG_TABLES: "app.*" })).toThrow(
       /must name tables explicitly/,
     );
   });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { pgTable, uuid } from "drizzle-orm/pg-core";
+import { pgSchema, pgTable, uuid } from "drizzle-orm/pg-core";
 
 import {
   defineSyncTable,
@@ -28,6 +28,22 @@ describe("p.* — predicates name columns by their real (unqualified) name", () 
 
   it("derives a subquery's table from the projected column, so there is no table name to get wrong", () => {
     expect(p.subquery(items.id)).toEqual({ table: "items", project: "id" });
+  });
+
+  it("keeps the schema of a subquery table when public has a table with the same name", () => {
+    const appItems = pgSchema("app").table("items", { id: uuid("id").primaryKey() });
+    expect(p.in(items.id, p.subquery(appItems.id))).toEqual({
+      col: "id",
+      in: { table: "app.items", project: "id" },
+    });
+  });
+
+  it("rejects literal dots in subquery table and schema identifiers", () => {
+    const dottedTable = pgTable("app.items", { id: uuid("id").primaryKey() });
+    const dottedSchema = pgSchema("other.app").table("items", { id: uuid("id").primaryKey() });
+    for (const table of [dottedTable, dottedSchema]) {
+      expect(() => p.subquery(table.id)).toThrow(/dot in a Postgres schema or table identifier/);
+    }
   });
 });
 

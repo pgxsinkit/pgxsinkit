@@ -155,9 +155,10 @@ defineSyncTable({
 });
 ```
 
-**Default.** `public`. **When to use.** Multi-schema servers, or to make a local relation
-collision-proof for the [lazy-relation guard](/concepts/). Set the registry-wide schema on
-`defineSyncRegistry({ schema, tables })` instead when every table shares one.
+**Default.** `public`. Set `schema` on each non-public table declaration. If all tables use the
+same schema, also pass its name to `defineSyncRegistry({ schema, tables })` to qualify default
+shape keys and put the local tables in that schema. Circuits uses the dot in `schema.table` as a
+separator, so schema and table identifiers cannot contain literal dots.
 
 ---
 

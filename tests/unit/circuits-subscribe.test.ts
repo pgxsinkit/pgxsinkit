@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 
 import { boolean, text, uuid } from "drizzle-orm/pg-core";
 
@@ -13,11 +13,13 @@ import {
   createRefreshHandler,
   type CreateShapeRequest,
   createSubscribeHandler,
+  createSyncServer,
   type EntitlementSet,
   fingerprintShapeRequest,
   importStreamTokenKey,
   mintStreamToken,
   refreshStreamToken,
+  type SubscribeEngineErrorDiagnostic,
   subscribeToShapes,
   verifyStreamToken,
 } from "@pgxsinkit/server";
@@ -396,34 +398,130 @@ describe("the lease window must cover the token TTL", () => {
 // client told "not entitled" truncates that scope and unsubscribes, so reporting an outage that way
 // would turn a transient engine fault into client-side data loss.
 describe("subscribe under engine failure", () => {
-  function failingEngine(status: number): CircuitsEngineClient {
+  function failingEngine(status: number, body: string): CircuitsEngineClient {
     return {
       createShape: async () => {
-        throw new CircuitsEngineError(status, "degraded", "engine degraded");
+        throw new CircuitsEngineError(status, body, `engine answered ${status}: ${body}`);
       },
       releaseShape: async () => {},
       replicationState: async () => ({ lsn: null, pendingFlips: 0, flipFailures: 1 }),
-    } as unknown as CircuitsEngineClient;
+    };
   }
 
-  it("answers 503 rather than denying the subscriptions", async () => {
+  const subscribeRequest = (shapeKeys: string[]) =>
+    new Request("http://cp/sync/v1/subscribe", {
+      method: "POST",
+      body: JSON.stringify({ subscriptions: shapeKeys.map((shapeKey) => ({ shapeKey })) }),
+    });
+
+  it("logs a degraded engine by default and preserves the retryable 503", async () => {
     const handle = createSubscribeHandler({
       registry,
-      engine: failingEngine(503),
+      engine: failingEngine(503, JSON.stringify({ error: "degraded: subquery membership effects were lost" })),
       entitlements,
       key,
       resolveAuthClaims: () => ({ sub: "person-a" }),
     });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await handle(subscribeRequest(["offering_content"]));
 
-    const response = await handle(
-      new Request("http://cp/sync/v1/subscribe", {
-        method: "POST",
-        body: JSON.stringify({ subscriptions: [{ shapeKey: "offering_content", scope: ["off-1"] }] }),
-      }),
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "sync engine unavailable" });
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith(
+        "[pgxsinkit] subscribe shape registration failed",
+        expect.objectContaining({
+          status: 503,
+          reason: "engine_degraded",
+          shapeKey: "offering_content",
+          batchShapeKeys: ["offering_content"],
+          batchSize: 1,
+        }),
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("delivers a sanitized diagnostic through the host's readPath option", async () => {
+    const diagnostics: SubscribeEngineErrorDiagnostic[] = [];
+    const server = createSyncServer({
+      registry,
+      db: {} as never,
+      deployment: { startupVerification: "deploy-time", operationsLog: "disabled" },
+      resolveAuthClaims: () => ({ sub: "private-subject" }),
+      readPath: {
+        engine: failingEngine(400, JSON.stringify({ error: "unknown table 'public.private-value'" })),
+        key,
+        onSubscribeEngineError: (diagnostic) => {
+          diagnostics.push(diagnostic);
+        },
+      },
+    });
+    const response = await server.fetch(
+      subscribeRequest(["unregistered\nprivate-input", "notes", "offering_content", "notes"]),
     );
 
     expect(response.status).toBe(503);
-    // Critically NOT a denial: nothing in the body may read as lost entitlement.
+    expect(await response.json()).toEqual({ error: "sync engine unavailable" });
+    expect(diagnostics).toEqual([
+      {
+        status: 400,
+        reason: "unknown_table",
+        shapeKey: "notes",
+        table: "notes",
+        batchShapeKeys: ["notes", "offering_content"],
+        batchSize: 4,
+      },
+    ]);
+  });
+
+  it("bounds diagnostic input and reports the failing key even beyond the sampled batch", async () => {
+    const diagnostics: SubscribeEngineErrorDiagnostic[] = [];
+    const handle = createSubscribeHandler({
+      registry,
+      engine: failingEngine(400, JSON.stringify({ error: `unknown table '${"x".repeat(2_000)}'` })),
+      key,
+      resolveAuthClaims: () => ({ sub: "person-a" }),
+      onSubscribeEngineError: (diagnostic) => {
+        diagnostics.push(diagnostic);
+      },
+    });
+    const response = await handle(subscribeRequest([...Array<string>(16).fill("offering_content"), "notes"]));
+
+    expect(response.status).toBe(503);
+    expect(diagnostics).toEqual([
+      {
+        status: 400,
+        reason: "request_refused",
+        shapeKey: "notes",
+        table: "notes",
+        batchShapeKeys: ["offering_content"],
+        batchSize: 17,
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      "throws",
+      () => {
+        throw new Error("logger threw");
+      },
+    ],
+    ["rejects", () => Promise.reject(new Error("logger rejected"))],
+  ] as const)("preserves the retryable 503 if the host reporter %s", async (_, onSubscribeEngineError) => {
+    const handle = createSubscribeHandler({
+      registry,
+      engine: failingEngine(400, "untrusted non-JSON response"),
+      key,
+      resolveAuthClaims: () => ({ sub: "person-a" }),
+      onSubscribeEngineError,
+    });
+    const response = await handle(subscribeRequest(["notes"]));
+
+    expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "sync engine unavailable" });
   });
 });

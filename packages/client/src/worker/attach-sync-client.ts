@@ -1201,7 +1201,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
     resolveReady();
   };
   // Record a group as ready and settle any waiters — shared by the discrete `groupReady` edge and the
-  // status snapshot's `status.groups` merge (ADR-0032 FIX 4), so a tab attaching after the edge fired
+  // status snapshot's `status.groups` fold (ADR-0032 FIX 4), so a tab attaching after the edge fired
   // still resolves `client.groupReady(table)` off the snapshot it gets at attach.
   const markGroupReady = (groupKey: string) => {
     readyGroups.add(groupKey);
@@ -1215,15 +1215,17 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
     switch (event.kind) {
       case "status": {
         Object.assign(status, event.status);
+        if (event.status.groups === undefined) delete status.groups;
+        // A full snapshot also clears readiness when a lazy group has been reverted.
+        readyGroups.clear();
+        for (const [groupKey, ready] of Object.entries(event.status.groups ?? {})) {
+          if (ready) markGroupReady(groupKey);
+        }
         options.onStatusChange?.(event.status);
         // Match the in-process contract EXACTLY (ADR-0032 FIX 3): `ready` resolves ONLY from phase
         // "ready" (all eager groups caught up, or the syncEnabled:false path). `auth-needed`/`degraded`
         // do NOT resolve it — an engine stuck retrying auth keeps `ready` pending, as in-process.
         if (event.status.phase === "ready") markReady();
-        // Late-attach group merge (ADR-0032 FIX 4): fold every already-ready group from the snapshot.
-        for (const [groupKey, ready] of Object.entries(event.status.groups ?? {})) {
-          if (ready) markGroupReady(groupKey);
-        }
         break;
       }
       case "groupReady": {

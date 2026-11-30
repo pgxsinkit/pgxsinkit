@@ -27,8 +27,7 @@ token-gated stream edge. Both images are built in
   own replication slot. Supabase Postgres ships this already.
 - **An explicit table list for the engine** (`CIRCUITS_PG_TABLES`), never `*`. `*` introspects
   every `public` table that has a primary key and replicates all of them — including tables you never
-  meant to publish. The names are **bare** and unqualified: the engine introspects `public` by bare name,
-  and the shape compiler matches it.
+  meant to publish. A bare name selects a table in `public`. Use `schema.table` for other schemas.
 - **A gateway that speaks HTTP/2 to browsers.** Each subscription is one held long-poll, so a subject
   with several scopes exhausts the browser's ~6-connections-per-origin ceiling on HTTP/1.1 and writes
   starve behind held reads. HTTP/2+ multiplexes them onto one connection.

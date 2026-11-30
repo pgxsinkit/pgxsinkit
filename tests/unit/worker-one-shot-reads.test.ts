@@ -24,6 +24,7 @@ import { live } from "@pgxsinkit/pgwasm/live";
 
 import type { PgwasmClient, SyncClient } from "../../packages/client/src/index";
 import type { SyncWorkerHost } from "../../packages/client/src/worker/define-sync-worker";
+import { type BridgeEvent, identityCodec, isBridgeEnvelope } from "../../packages/client/src/worker/protocol";
 
 const registry = defineSyncRegistry({
   // Writable — the awaited write-then-read case reads the optimistic overlay through the read model.
@@ -68,12 +69,15 @@ const registry = defineSyncRegistry({
     makeColumns: () => ({ id: uuid("id").primaryKey(), label: varchar("label", { length: 200 }).notNull() }),
     mode: "readonly",
     subscription: "lazy",
+    shape: { shapeKey: "archive-shape" },
   }),
   vault: defineSyncTable({
     tableName: "vault",
     makeColumns: () => ({ id: uuid("id").primaryKey(), secret: varchar("secret", { length: 200 }).notNull() }),
     mode: "readonly",
     subscription: "lazy",
+    retention: "ephemeral",
+    shape: { shapeKey: "vault-shape" },
   }),
 });
 type Registry = typeof registry;
@@ -176,11 +180,19 @@ async function makeHost(syncEnabled: boolean): Promise<SyncWorkerHost<Registry>>
   return host;
 }
 
-async function attach(host: SyncWorkerHost<Registry>): Promise<SyncClient<Registry>> {
+async function attach(host: SyncWorkerHost<Registry>, readyEvents?: string[]): Promise<SyncClient<Registry>> {
   const { attachSyncClient } = await indexModule();
   const channel = new MessageChannel();
   channels.push(channel);
   (host as unknown as { connect: (p: unknown) => void }).connect(channel.port1 as unknown as never);
+  if (readyEvents != null) {
+    channel.port2.addEventListener("message", (event) => {
+      const message: unknown = event.data;
+      if (!isBridgeEnvelope(message) || message.type !== "event") return;
+      const payload = identityCodec.decode(message.payload) as BridgeEvent;
+      if (payload.kind === "groupReady") readyEvents.push(payload.groupKey);
+    });
+  }
   const client = await attachSyncClient({
     registry,
     port: channel.port2 as unknown as never,
@@ -673,14 +685,14 @@ describe("isSynced from the worker-pushed started-state snapshot (ADR-0059)", ()
     expect(attached.isSynced("vault")).toBe(true);
     expect(syncedMap(attached)).toEqual(syncedMap(workerClient));
 
-    // Catch-up readiness — the strictly weaker question — is still unanswered for `archive` and settled for
-    // `vault`. Asserted on the worker's own client: the stub's synthetic group keys (`<key>-shape`) are not
-    // the registry-derived keys the TAB maps a table to, so tab-side `groupReady` is not a signal here.
+    // Catch-up readiness is still unanswered for `archive` and settled for `vault` in both clients.
     const settled = await Promise.race([
+      attached.groupReady("archive").then(() => "ready"),
       workerClient.groupReady("archive").then(() => "ready"),
       tick().then(() => "pending"),
     ]);
     expect(settled).toBe("pending");
+    await attached.groupReady("vault");
     await workerClient.groupReady("vault");
   });
 
@@ -702,5 +714,49 @@ describe("isSynced from the worker-pushed started-state snapshot (ADR-0059)", ()
     await tick();
     expect(attached.isSynced("archive")).toBe(true);
     expect(syncedMap(attached)).toEqual(syncedMap(workerClient));
+  });
+});
+
+describe("lazy-group catch-up readiness over the worker bridge", () => {
+  it.each([
+    ["desync", "archive", "vault"],
+    ["discardEphemeral", "vault", "archive"],
+  ] as const)("%s makes existing and newly attached tabs wait for the next catch-up", async (revert, table, other) => {
+    const host = await makeHost(true);
+    const readyEvents: string[] = [];
+    const first = await attach(host, readyEvents);
+    await first.ready;
+    await first.ensureSynced([table, other]);
+    await first.groupReady(table);
+    await first.groupReady(other);
+    const groupKey = `${table}-shape`;
+    expect(first.status.groups?.[groupKey]).toBe(true);
+
+    await first[revert](table);
+    expect(first.status.groups?.[groupKey]).not.toBe(true);
+    expect(first.status.groups?.[`${other}-shape`]).toBe(true);
+    catchUpHeld.add(groupKey);
+    await first.ensureSynced([table]);
+
+    const late = await attach(host);
+    const firstCaughtUp = mock(() => undefined);
+    const lateCaughtUp = mock(() => undefined);
+    const firstReady = first.groupReady(table).then(firstCaughtUp);
+    const lateReady = late.groupReady(table).then(lateCaughtUp);
+    // The RPC replies follow all earlier status messages on each port, including the late attach's snapshot.
+    await Promise.all([first.bootReport(), late.bootReport()]);
+    for (const tab of [first, late]) {
+      expect(tab.status.groups?.[groupKey]).not.toBe(true);
+      await tab.groupReady(other);
+    }
+    expect(firstCaughtUp).not.toHaveBeenCalled();
+    expect(lateCaughtUp).not.toHaveBeenCalled();
+    expect(readyEvents.filter((key) => key === groupKey)).toHaveLength(1);
+
+    releaseCatchUp(groupKey);
+    await Promise.all([firstReady, lateReady, first.bootReport()]);
+    expect(first.status.groups?.[groupKey]).toBe(true);
+    expect(late.status.groups?.[groupKey]).toBe(true);
+    expect(readyEvents.filter((key) => key === groupKey)).toHaveLength(2);
   });
 });

@@ -31,6 +31,10 @@ export default { fetch: server.fetch }; // Bun.serve picks this up
 `CircuitsEngineClient` for the engine's control API, the stream-token signing key, and — for a registry
 that declares a shared-tier shape — the `entitlements` set backing it.
 
+If the engine refuses a shape during subscribe, the server logs the engine status, reason, shape
+key and source table. Set `readPath.onSubscribeEngineError` to send these diagnostics to your
+logger. Clients receive a retryable 503 and keep their local rows.
+
 ## Deno / Supabase Edge Functions
 
 Deno runs TypeScript natively and resolves `npm:` specifiers, so the common case needs **no build

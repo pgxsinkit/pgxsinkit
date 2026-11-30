@@ -54,9 +54,8 @@ bunx @tanstack/intent@latest install                       # add "load a matchin
 1. **It is a toolkit, not a demo or a data layer.** The `@pgxsinkit/*` packages are the product.
 2. **The two paths are separate and asymmetric.** Writes do not travel back down the read path.
 3. **There is one write path.** No selectable backend; one in-database apply function.
-4. **The engine's table list is explicit, never `*`.** `CIRCUITS_PG_TABLES` names bare table
-   names; `*` sweeps in every `public` table with a primary key. A schema-qualified registry is refused
-   outright — the engine keys tables by bare name end to end.
+4. **List each replicated table in `CIRCUITS_PG_TABLES`.** Use a bare name for a table in `public`
+   and `schema.table` for other schemas. A wildcard includes every primary-keyed table in its schema.
 5. **The local pgwasm schema is not full DDL parity** with Postgres.
 6. **Browser storage is capability-selected, not browser-named.** Capability worker mode prefers
    OPFS-repacked: real Safari runs SW-direct, Chromium/Firefox elect a dedicated worker, and idb is the

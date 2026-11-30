@@ -1,9 +1,8 @@
 import { spawnSync } from "node:child_process";
 import net from "node:net";
 
-import { sql } from "drizzle-orm";
+import { getTableName, getTableSchema, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sql";
-import { getTableConfig } from "drizzle-orm/pg-core";
 
 import type { SyncTableRegistry } from "@pgxsinkit/contracts";
 import { governanceSyncRegistry } from "@pgxsinkit/schema";
@@ -253,19 +252,22 @@ const CIRCUITS_PG_TABLES_VAR = "PGXSINKIT_CIRCUITS_PG_TABLES";
  * set and the migrated schema move together by construction.
  *
  * `PGXSINKIT_CIRCUITS_PG_TABLES` still WINS when set: the deliberate override for pointing a lane at
- * a different table set. Either way the invariant holds — a non-empty list of bare `public` names,
- * never `*`.
+ * a different table set. Either way the list names tables explicitly, with qualified names for
+ * non-public schemas.
  */
-export function resolveCircuitsPgTables(env: NodeJS.ProcessEnv): string[] {
+export function resolveCircuitsPgTables(
+  env: NodeJS.ProcessEnv,
+  registry: SyncTableRegistry = governanceSyncRegistry,
+): string[] {
   const override = env[CIRCUITS_PG_TABLES_VAR]?.trim();
-  const names = [...new Set(override ? parseTableList(override) : registryTableNames())].sort();
+  const names = [...new Set(override ? parseTableList(override) : registryTableNames(registry))].sort();
 
   // Both checks sit AFTER the union, because an override is the only way either can be violated —
   // and either violation would silently turn the lane into introspect-all (or into nothing at all).
-  if (names.includes("*")) {
+  if (names.some((name) => name === "*" || name.endsWith(".*"))) {
     throw new Error(
-      `${CIRCUITS_PG_TABLES_VAR} must name tables explicitly — \`*\` makes the engine replicate every ` +
-        "primary-keyed table in `public` (the operations log included) and give each one REPLICA IDENTITY FULL",
+      `${CIRCUITS_PG_TABLES_VAR} must name tables explicitly — wildcards make the engine replicate ` +
+        "every primary-keyed table in a schema and give each one REPLICA IDENTITY FULL",
     );
   }
 
@@ -292,19 +294,16 @@ function parseTableList(value: string): string[] {
     .filter((name) => name.length > 0);
 }
 
-function registryTableNames(): string[] {
-  return Object.values(governanceSyncRegistry as SyncTableRegistry).map((entry) => {
-    const config = getTableConfig(entry.table);
-
-    // Bare names only: the engine introspects `public` by bare name, so a schema-qualified entry is
-    // not something this variable can express — fail loudly rather than emit a name the engine would
-    // fail to find at startup.
-    if (config.schema !== undefined && config.schema !== "public") {
+function registryTableNames(registry: SyncTableRegistry): string[] {
+  return Object.values(registry).map(({ table }) => {
+    const name = getTableName(table);
+    const schema = getTableSchema(table);
+    if (/[.,]/.test(name) || (schema !== undefined && /[.,]/.test(schema))) {
       throw new Error(
-        `${CIRCUITS_PG_TABLES_VAR} cannot express "${config.schema}.${config.name}": the engine introspects \`public\` by bare name`,
+        `${CIRCUITS_PG_TABLES_VAR} cannot express schema ${JSON.stringify(schema ?? "public")} and ` +
+          `table ${JSON.stringify(name)} because dots and commas are separators`,
       );
     }
-
-    return config.name;
+    return schema === undefined || schema === "public" ? name : `${schema}.${name}`;
   });
 }

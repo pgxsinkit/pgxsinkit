@@ -574,7 +574,11 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
     broadcastEvent({ kind: "status", status });
     // Derive a per-group `groupReady` event for each group that newly reached ready, so a tab gets both the
     // status snapshot (`status.groups`) and a discrete edge to await (ADR-0032 decision 6/7).
-    for (const [groupKey, ready] of Object.entries(status.groups ?? {})) {
+    const groups = status.groups ?? {};
+    for (const groupKey of seenReadyGroups) {
+      if (groups[groupKey] !== true) seenReadyGroups.delete(groupKey);
+    }
+    for (const [groupKey, ready] of Object.entries(groups)) {
       if (ready && !seenReadyGroups.has(groupKey)) {
         seenReadyGroups.add(groupKey);
         broadcastEvent({ kind: "groupReady", groupKey });

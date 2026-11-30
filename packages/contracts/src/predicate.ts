@@ -1,4 +1,4 @@
-import { type AnyColumn, getColumnTable, getTableName } from "drizzle-orm";
+import { type AnyColumn, getColumnTable, getTableName, getTableSchema } from "drizzle-orm";
 
 /**
  * The **native predicate AST** — the wire form a shape's `where` takes on the Circuits-native read
@@ -241,11 +241,21 @@ export const p = {
   subquery: <TCol extends AnyColumn>(
     projected: TCol,
     where?: Predicate,
-  ): SubqueryRef<Extract<ColumnValue<TCol>, PredicateValue>> => ({
-    table: getTableName(getColumnTable(projected)),
-    project: projected.name,
-    ...(where !== undefined ? { where } : {}),
-  }),
+  ): SubqueryRef<Extract<ColumnValue<TCol>, PredicateValue>> => {
+    const table = getColumnTable(projected);
+    const name = getTableName(table);
+    const schema = getTableSchema(table);
+    if (name.includes(".") || schema?.includes(".")) {
+      throw new Error(
+        `Circuits subquery for column "${projected.name}" has a dot in a Postgres schema or table identifier`,
+      );
+    }
+    return {
+      table: schema === undefined || schema === "public" ? name : `${schema}.${name}`,
+      project: projected.name,
+      ...(where !== undefined ? { where } : {}),
+    };
+  },
 
   in: <TCol extends AnyColumn>(
     column: TCol,

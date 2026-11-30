@@ -1,13 +1,13 @@
 # 0018 — The subscribe route answers 503 and drops the engine's reason
 
-Status: candidate (recorded 2026-09-11)
+Status: resolved (2026-11-30)
 Opened: 2026-09-11 · Area: `packages/server/src/circuits/subscribe.ts` (`createSubscribeHandler`,
 the `catch` around `subscribeToShapes`), `packages/server/src/circuits/engine-client.ts`
 (`CircuitsEngineError`)
 Reopen trigger: the next time an operator has to explain a wall of `/sync/v1/subscribe → 503` from
 request logs alone — or the first time a host asks for a server-side logging seam.
 
-## The fact
+## Original report
 
 - When the engine refuses a shape registration, `createCircuitsEngineClient` throws a
   `CircuitsEngineError` that carries the engine's **status and response body** (for example
@@ -24,16 +24,19 @@ request logs alone — or the first time a host asks for a server-side logging s
   (see backlog 0001 of pgxsinkit/circuits). Finding the cause meant deriving the registry's table list
   by hand and diffing it against the engine's `/tables`.
 
-## The fix
+## Resolution
 
-- Log the dropped reason at the `catch`: status, body and the shape keys of the batch, through a
-  host-provided logger (an `onError`/`logger` option on `createSyncServer`, defaulting to
-  `console.error`), so a 503 is never silent server-side. The wire response stays as it is — the
-  client must keep retrying, not learn the engine's internals.
-- Consider distinguishing "engine unreachable" (network failure) from "engine refused" (4xx) in the
-  log line, since the second never heals by itself.
+The subscribe handler reports the engine's HTTP status, a reason such as `unknown_table`, the
+failed shape key and configured source table, and a bounded sample of registered batch keys.
+Hosts can set `createSyncServer({ readPath: { onSubscribeEngineError, ... } })` to receive the
+structured report. The default writes it to `console.error`.
+
+The engine's response can quote predicate literals, so the reporter derives fixed reasons from
+small JSON responses and falls back to a category based on the status. The subscribe response
+continues to be `503 {"error":"sync engine unavailable"}` even if the reporter fails, preserving
+the client's retry behavior.
 
 ## Reopen trigger
 
-Any repeat of a silent 503 storm, or a host asking where to see why subscribes fail. Until then this
-is a candidate: the client-facing behaviour is correct, only the operator's view is missing.
+Reopen if the host diagnostic cannot identify the affected shape or distinguish a recurring
+registration refusal from an unavailable engine.

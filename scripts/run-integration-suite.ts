@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 
 import { composeCredentials } from "../infra/compose-credentials";
+import { prepareQualifiedRowsFixture, qualifiedRowsTarget } from "../tests/support/schema-qualified";
 import { allocatePort, circuitsPgTablesEnv, runComposeDown, waitForPgReady, waitForTcpService } from "./lib";
 
 const COMPOSE_FILE = "infra/compose/docker-compose.yml";
@@ -33,6 +34,7 @@ function buildProjectName(): string {
 
 async function main() {
   const testFiles = assertTestFiles(process.argv.slice(2));
+  const needsQualifiedRows = testFiles.some((file) => file.endsWith("/schema-qualified.integration.test.ts"));
 
   const postgresPort = await allocatePort();
   let dsPort = await allocatePort();
@@ -41,11 +43,15 @@ async function main() {
   while (enginePort === postgresPort || enginePort === dsPort) enginePort = await allocatePort();
 
   const composeProject = buildProjectName();
+  const tableEnv = circuitsPgTablesEnv(process.env);
+  if (needsQualifiedRows) {
+    tableEnv.PGXSINKIT_CIRCUITS_PG_TABLES += `,${qualifiedRowsTarget}`;
+  }
   const composeEnv: NodeJS.ProcessEnv = {
     ...process.env,
     // The engine's table list is derived from the registries this lane exercises, so a fresh clone
     // with no `.env` starts the same stack as a developer machine.
-    ...circuitsPgTablesEnv(process.env),
+    ...tableEnv,
     PGXSINKIT_INTEGRATION_POSTGRES_PORT: String(postgresPort),
     PGXSINKIT_DS_PORT: String(dsPort),
     PGXSINKIT_CIRCUITS_ENGINE_PORT: String(enginePort),
@@ -88,6 +94,7 @@ async function main() {
     // BEFORE the engine wait, deliberately: the engine exits when its declared tables are absent, and
     // its compose `restart: unless-stopped` is the retry. Migrating first is what lets that retry succeed.
     runCommand("bun", ["run", "db:migrate"], testEnv);
+    if (needsQualifiedRows) await prepareQualifiedRowsFixture(databaseUrl);
     await waitForTcpService("127.0.0.1", enginePort, "circuits-engine", SERVICE_START_TIMEOUT_MS);
 
     for (const testFile of testFiles) {

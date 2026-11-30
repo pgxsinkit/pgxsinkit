@@ -297,9 +297,9 @@ Three things the read path needs from the deployment underneath it:
 
 - **Postgres running `wal_level = logical`.** The engine opens its own replication slot. Supabase's
   Postgres image already ships it — check with `postgres -C wal_level` rather than re-adding flags.
-- **An explicit table list for the engine, never `*`.** `CIRCUITS_PG_TABLES` names the tables
-  it ingests, by bare name. `*` introspects every `public` table carrying a primary key, which sweeps
-  in tables that were never sync state.
+- **An explicit table list for the engine.** Set `CIRCUITS_PG_TABLES` to the Postgres tables your
+  registries sync, such as `issue,app.team`. A bare name resolves to `public`. Use `schema.table`
+  for other schemas.
 - **A gateway speaking HTTP/2 to browsers.** One long-poll is held per stream, so a subject in K
   scopes holds K concurrent connections; without HTTP/2 they hit the browser's
   ~6-connections-per-origin ceiling and the sync stalls.

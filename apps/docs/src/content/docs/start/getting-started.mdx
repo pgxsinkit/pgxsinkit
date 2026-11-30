@@ -21,7 +21,7 @@ This page gets you from zero to a working read + write path. For what each packa
   ```bash
   CIRCUITS_PG_URL=postgres://…      # the database it replicates from
   CIRCUITS_DS_URL=http://ds:8791    # the durable-streams server it publishes into
-  CIRCUITS_PG_TABLES=issue,team,…   # an EXPLICIT list of bare table names — never `*`
+  CIRCUITS_PG_TABLES=issue,app.team # list each source table; bare names resolve to public
   CIRCUITS_BIND=0.0.0.0:7010        # its control API, which must not be client-reachable
   ```
 

@@ -3233,7 +3233,13 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
     // Stop the stream BEFORE truncating so a live shape can't re-populate the rows we just cleared, and
     // revert the durable promotion (a no-op for ephemeral, which never persisted a flag) so the next boot
     // holds the relation dormant again.
-    if (activeSync != null && groupKey != null) activeSync.stopGroup(groupKey);
+    if (activeSync != null && groupKey != null) {
+      activeSync.stopGroup(groupKey);
+      if (status.groups?.[groupKey] === true) {
+        status.groups = { ...status.groups, [groupKey]: false };
+        options.onStatusChange?.(status);
+      }
+    }
     if (groupKey != null) await clearLazyGroupActivation(pgwasm, options.registry, groupKey);
     // CRITICAL: delete the group's persisted stream subscription so a later re-activation re-streams the
     // shape from scratch. Without this it would resume from the old cursor and never re-send the rows we

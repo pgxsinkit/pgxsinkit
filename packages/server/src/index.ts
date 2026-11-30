@@ -20,6 +20,7 @@ import {
   createSubscribeHandler,
   refreshPath,
   releasePath,
+  type SubscribeEngineErrorReporter,
   subscribePath,
 } from "./circuits/subscribe";
 import { createPgmqEventQueue } from "./events/pgmq-queue";
@@ -111,6 +112,8 @@ export interface CreateSyncServerOptions<
     barrierMaxAgeSeconds?: number;
     /** Optional per-request extra params passed to the private tier's row filters. */
     resolveShapeParams?: (request: Request) => Record<string, unknown> | undefined;
+    /** Reports sanitized shape-registration refusals from subscribe. Defaults to `console.error`. */
+    onSubscribeEngineError?: SubscribeEngineErrorReporter;
   };
   operationsLog?: {
     enabled?: boolean;
@@ -346,7 +349,13 @@ export function createSyncServer<
       resolveAuthClaims,
     };
 
-    router.post(subscribePath, createSubscribeHandler(subscribeOptions));
+    router.post(
+      subscribePath,
+      createSubscribeHandler({
+        ...subscribeOptions,
+        ...(readPath.onSubscribeEngineError ? { onSubscribeEngineError: readPath.onSubscribeEngineError } : {}),
+      }),
+    );
     router.post(refreshPath, createRefreshHandler(subscribeOptions));
     // The close half of subscribe. Every grant subscribe handed out is a named claim on an engine
     // shape, and a live claim blocks dormancy and eviction — so without this route every shape waits
@@ -570,6 +579,8 @@ export type {
   DeniedSubscription,
   GrantedSubscription,
   RefreshResult,
+  SubscribeEngineErrorDiagnostic,
+  SubscribeEngineErrorReporter,
   SubscribeOptions,
   SubscribeResult,
   SubscriptionRequest,

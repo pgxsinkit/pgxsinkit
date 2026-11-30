@@ -54,31 +54,41 @@ let mutationStats = {
 };
 // Controllable per-group readiness (catch-up completion, decoupled from activation): a group with a
 // registered deferred stays pending until the test resolves it; any other group is trivially ready.
-const groupReadyDeferreds = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+const groupReadyDeferreds = new Map<string, Promise<void>>();
+let reportGroupReady: ((groupKey: string) => void) | undefined;
 function holdGroupReady(groupKey: string): () => void {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
     resolve = r;
   });
-  groupReadyDeferreds.set(groupKey, { promise, resolve });
-  return resolve;
+  groupReadyDeferreds.set(groupKey, promise);
+  return () => {
+    groupReadyDeferreds.delete(groupKey);
+    resolve();
+    reportGroupReady?.(groupKey);
+  };
 }
-const startCircuitsSyncMock = mock(async () => ({
-  unsubscribe: () => undefined,
-  tables: {},
-  ensureGroupStarted: async (groupKey: string) => {
-    ensureGroupStartedCalls.push(groupKey);
-    if (!failActivation) started.add(groupKey);
-  },
-  stopGroup: (groupKey: string) => {
-    stopGroupCalls.push(groupKey);
-    started.delete(groupKey);
-  },
-  groupKeyForTable: (tableKey: string) => `${tableKey}-shape`,
-  isTableStarted: (tableKey: string) => started.has(`${tableKey}-shape`),
-  groupReady: (groupKey: string) => groupReadyDeferreds.get(groupKey)?.promise ?? Promise.resolve(),
-  isGroupReady: (groupKey: string) => !groupReadyDeferreds.has(groupKey),
-}));
+const startCircuitsSyncMock = mock(async (_pg: unknown, opts: { onGroupReady?: (groupKey: string) => void }) => {
+  reportGroupReady = opts.onGroupReady;
+  return {
+    unsubscribe: () => undefined,
+    tables: {},
+    ensureGroupStarted: async (groupKey: string) => {
+      ensureGroupStartedCalls.push(groupKey);
+      if (failActivation) return;
+      started.add(groupKey);
+      if (!groupReadyDeferreds.has(groupKey)) reportGroupReady?.(groupKey);
+    },
+    stopGroup: (groupKey: string) => {
+      stopGroupCalls.push(groupKey);
+      started.delete(groupKey);
+    },
+    groupKeyForTable: (tableKey: string) => `${tableKey}-shape`,
+    isTableStarted: (tableKey: string) => started.has(`${tableKey}-shape`),
+    groupReady: (groupKey: string) => groupReadyDeferreds.get(groupKey) ?? Promise.resolve(),
+    isGroupReady: (groupKey: string) => !groupReadyDeferreds.has(groupKey),
+  };
+});
 
 /** A fake Drizzle builder: inspectable SQL + a thenable that resolves the given rows on execution. */
 function fakeBuilder<T>(sqlText: string, rows: T[]): DrizzleQueryBuilder<T[]> {
@@ -180,6 +190,7 @@ describe("createSyncClient lazy-relation facade (ADR-0021)", () => {
   beforeEach(() => {
     started.clear();
     groupReadyDeferreds.clear();
+    reportGroupReady = undefined;
     ensureGroupStartedCalls.length = 0;
     stopGroupCalls.length = 0;
     deleteSubscriptionCalls.length = 0;
@@ -408,17 +419,29 @@ describe("createSyncClient lazy-relation facade (ADR-0021)", () => {
 
     await client.ensureSynced(["secure_exam"]);
     expect(client.isSynced("secure_exam")).toBe(true);
+    expect(client.status.groups?.["secure_exam-shape"]).toBe(true);
 
     await client.discardEphemeral("secure_exam");
     // Same group-teardown machinery as desync: stop the stream, drop the persisted subscription, truncate.
     expect(stopGroupCalls).toEqual(["secure_exam-shape"]);
     expect(client.isSynced("secure_exam")).toBe(false);
+    expect(client.status.groups?.["secure_exam-shape"]).not.toBe(true);
     expect(deleteSubscriptionCalls).toEqual(["secure_exam-shape"]);
     expect(desyncTableCalls).toEqual(["secure_exam"]);
 
-    // A later reference re-activates it from scratch — discardEphemeral reverts to dormant, it does not destroy.
+    const releaseCatchUp = holdGroupReady("secure_exam-shape");
     await client.ensureSynced(["secure_exam"]);
     expect(client.isSynced("secure_exam")).toBe(true);
+    expect(client.status.groups?.["secure_exam-shape"]).not.toBe(true);
+
+    const onReady = mock(() => undefined);
+    const ready = client.groupReady("secure_exam").then(onReady);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(onReady).not.toHaveBeenCalled();
+
+    releaseCatchUp();
+    await ready;
+    expect(client.status.groups?.["secure_exam-shape"]).toBe(true);
   });
 
   it("discardEphemeral refuses a persistent relation (only ephemeral windows are discardable)", async () => {

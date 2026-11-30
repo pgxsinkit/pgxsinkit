@@ -1,8 +1,15 @@
 import { describe, expect, it } from "bun:test";
 
-import { boolean, text, uuid } from "drizzle-orm/pg-core";
+import { boolean, pgSchema, text, uuid } from "drizzle-orm/pg-core";
 
-import { defineSyncRegistry, defineSyncTable, DENY_ALL_PREDICATE, p, readShapeTier } from "@pgxsinkit/contracts";
+import {
+  defineReadProjection,
+  defineSyncRegistry,
+  defineSyncTable,
+  DENY_ALL_PREDICATE,
+  p,
+  readShapeTier,
+} from "@pgxsinkit/contracts";
 import { compileShapeRequest, createCircuitsEngineClient } from "@pgxsinkit/server";
 
 // The control plane's shape-creation path (ADR-0055): a declared shape plus its tier's inputs
@@ -148,6 +155,102 @@ describe("private tier", () => {
 it("fails closed on a shapeKey nothing declares", () => {
   const compiled = compileShapeRequest(registry, { shapeKey: "notes_admin", claims: { sub: "a" } });
   expect(compiled.outcome).toBe("deny");
+});
+
+it("compiles both a schema-bound shape and its read projection against the qualified physical table", () => {
+  const docs = defineSyncTable({
+    schema: pgSchema("app"),
+    tableName: "documents",
+    makeColumns: () => ({ id: uuid("id").primaryKey(), body: text("body").notNull() }),
+    mode: "readonly",
+  });
+  const unbound = defineSyncRegistry({ docs });
+  const claims = { sub: "reader" };
+  expect(compileShapeRequest(unbound, { shapeKey: "documents", claims })).toEqual({
+    outcome: "create",
+    tier: "private",
+    request: { table: "app.documents" },
+  });
+
+  const projection = defineReadProjection(docs, { as: "document_ids", columns: ["id"] });
+  const bound = defineSyncRegistry({ schema: "app", tables: { docs, projection } });
+  expect(compileShapeRequest(bound, { shapeKey: "app.documents", claims })).toEqual({
+    outcome: "create",
+    tier: "private",
+    request: { table: "app.documents" },
+  });
+  expect(compileShapeRequest(bound, { shapeKey: "app.document_ids", claims })).toEqual({
+    outcome: "create",
+    tier: "private",
+    request: { table: "app.documents", columns: ["id"] },
+  });
+});
+
+it("keeps the legacy request spelling for a public-qualified table", () => {
+  const publicNotes = defineSyncTable({
+    tableName: "public_notes",
+    makeColumns: () => ({ id: uuid("id").primaryKey() }),
+    mode: "readonly",
+    shape: { tableName: "public.public_notes" },
+  });
+  const registry = defineSyncRegistry({ publicNotes });
+  expect(compileShapeRequest(registry, { shapeKey: "public.public_notes", claims: { sub: "reader" } })).toEqual({
+    outcome: "create",
+    tier: "private",
+    request: { table: "public_notes" },
+  });
+});
+
+it("accepts an explicit shape table prefix matching the registry schema", () => {
+  const documents = defineSyncTable({
+    schema: pgSchema("app"),
+    tableName: "documents",
+    makeColumns: () => ({ id: uuid("id").primaryKey() }),
+    mode: "readonly",
+    shape: { tableName: "app.documents" },
+  });
+  const registry = defineSyncRegistry({ schema: "app", tables: { documents } });
+  expect(compileShapeRequest(registry, { shapeKey: "app.documents", claims: { sub: "reader" } })).toEqual({
+    outcome: "create",
+    tier: "private",
+    request: { table: "app.documents" },
+  });
+});
+
+it("rejects an explicit shape table prefix conflicting with the registry schema", () => {
+  const documents = defineSyncTable({
+    schema: pgSchema("app"),
+    tableName: "documents",
+    makeColumns: () => ({ id: uuid("id").primaryKey() }),
+    mode: "readonly",
+    shape: { tableName: "other.documents" },
+  });
+  expect(() => defineSyncRegistry({ schema: "app", tables: { documents } })).toThrow(
+    /Registry schema app does not match shape table other.documents/,
+  );
+});
+
+it("passes an explicitly qualified physical table override through to Circuits", () => {
+  const projection = {
+    ...notes,
+    shape: { ...notes.shape!, shapeKey: "qualified_notes", physicalTable: "app.notes" },
+  };
+  expect(compileShapeRequest({ projection }, { shapeKey: "qualified_notes", claims: { sub: "reader" } })).toEqual({
+    outcome: "create",
+    tier: "private",
+    request: { table: "app.notes", where: { col: "owner_id", op: "eq", value: "reader" } },
+  });
+});
+
+it("rejects a literal dot in a table identifier instead of reading the other schema", () => {
+  const entry = defineSyncTable({
+    tableName: "app.documents",
+    makeColumns: () => ({ id: uuid("id").primaryKey() }),
+    mode: "readonly",
+  });
+  expect(() => compileShapeRequest({ entry }, { shapeKey: "app.documents", claims: { sub: "reader" } })).toThrow(
+    /dot in a Postgres schema or table identifier/,
+  );
 });
 
 // Both-declared is contradictory by construction: a rowFilter makes the bytes subject-dependent,
