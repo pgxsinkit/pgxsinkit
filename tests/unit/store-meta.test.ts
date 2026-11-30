@@ -15,12 +15,12 @@ import {
   META_STORE_UNAVAILABLE,
   readStoreMetaRecord,
   STORE_META_DATABASE,
-  StoreMetaUnreadableError,
   type StoreBootObservations,
   type StoreBootVerdict,
   type StoreMetaDeps,
   type StoreMetaPhase,
   type StoreMetaRecord,
+  StoreMetaUnreadableError,
   writeStoreMetaRecord,
 } from "../../packages/client/src/store-meta";
 

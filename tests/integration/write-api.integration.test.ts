@@ -6,11 +6,11 @@ import { bigint, jsonb, uuid, varchar } from "drizzle-orm/pg-core";
 import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
 import {
   authorsTable,
-  demoSyncRegistry,
   DEMO_JWT_ADMIN,
   DEMO_JWT_USER1,
   DEMO_JWT_USER2,
   DEMO_USER1_ID,
+  demoSyncRegistry,
   fkChildrenTable,
   fkParentsTable,
   fkSyncRegistry,

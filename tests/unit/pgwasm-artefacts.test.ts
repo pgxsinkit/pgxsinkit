@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   ARTEFACT_PACKAGES,
   artefactDir,
+  type ArtefactPackage,
   artefactPackage,
   assertArtefactsVerified,
   cachedAssetPath,
@@ -13,7 +14,6 @@ import {
   fetchReleaseAssets,
   releaseAssetUrl,
   verifyArtefacts,
-  type ArtefactPackage,
 } from "../../scripts/pgwasm-artefacts";
 import { builtinSpecifiers, unstubbedBuiltins } from "./support/node-builtins";
 import { scratchDir } from "./support/pgwasm";

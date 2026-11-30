@@ -11,7 +11,7 @@ import type { DataDirEntry } from "../build/seam";
 import { BackupFormatError } from "../errors";
 import type { DumpCompression } from "../interface";
 import { gunzipIfCompressed, gzip } from "../tar/gzip";
-import { readTar, TarFormatError, writeTar, type TarEntry } from "../tar/tar";
+import { readTar, type TarEntry, TarFormatError, writeTar } from "../tar/tar";
 
 /**
  * Normalize a backup member's name to a data-directory path: a leading `/`, no trailing `/`, no empty,

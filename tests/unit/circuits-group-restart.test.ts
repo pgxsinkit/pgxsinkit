@@ -7,16 +7,16 @@ import { openSubscriptionSession, startCircuitsSync } from "@pgxsinkit/client";
 import { defineSyncRegistry, defineSyncTable, p, type StreamEnvelope } from "@pgxsinkit/contracts";
 import {
   barrierPath,
+  type CircuitsEngineClient,
   createBarrierHandler,
   createRefreshHandler,
   createReleaseHandler,
   createSubscribeHandler,
+  type EntitlementSet,
   importStreamTokenKey,
   refreshPath,
   releasePath,
   subscribePath,
-  type CircuitsEngineClient,
-  type EntitlementSet,
 } from "@pgxsinkit/server";
 
 import { migrateSubscriptionMetadataTables } from "../../packages/client/src/sync/subscription-state";

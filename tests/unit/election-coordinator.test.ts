@@ -13,10 +13,10 @@ import { describe, expect, it } from "bun:test";
 
 import { resolvedOwnershipRelease } from "../../packages/client/src/worker/attach-sync-client";
 import {
-  createElectionCoordinator,
-  leaderLockName,
-  LEADER_LOCK_PREFIX,
   type CoordinatorDeps,
+  createElectionCoordinator,
+  LEADER_LOCK_PREFIX,
+  leaderLockName,
 } from "../../packages/client/src/worker/election-coordinator";
 import type { EngineControlMessage, EngineIdentity } from "../../packages/client/src/worker/engine-control";
 import { ENGINE_CONTROL_ENVELOPE_KEY as KEY } from "../../packages/client/src/worker/engine-router";

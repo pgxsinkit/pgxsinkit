@@ -1,8 +1,10 @@
 import { performance } from "node:perf_hooks";
 
-import { and, desc, eq, exists, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, type AnyColumn, desc, eq, exists, inArray, type SQL, sql } from "drizzle-orm";
 import type { drizzle as bunSqlDrizzle } from "drizzle-orm/bun-sql";
 import {
+  type AnyPgColumn,
+  type AnyPgTable,
   bigint,
   boolean,
   PgDialect,
@@ -12,15 +14,13 @@ import {
   QueryBuilder,
   uuid,
   varchar,
-  type AnyPgColumn,
-  type AnyPgTable,
 } from "drizzle-orm/pg-core";
 
 import {
   buildSupabaseGrantScopeNativePolicies,
   buildSupabaseMembershipNativePolicies,
-  resolveGrantScopeIds,
   type JwtClaims,
+  resolveGrantScopeIds,
 } from "@pgxsinkit/contracts";
 
 import { pgPolicies } from "../../support/catalog-tables";

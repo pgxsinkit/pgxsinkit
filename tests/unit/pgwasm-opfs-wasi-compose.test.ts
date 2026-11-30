@@ -6,12 +6,12 @@ import { RepackedSyncBroker } from "../../packages/pgwasm/src/opfs/broker/server
 import { MemoryRepackedPort } from "../../packages/pgwasm/src/opfs/core/memory-port";
 import { RepackedVfs } from "../../packages/pgwasm/src/opfs/core/repacked-vfs";
 import {
+  createWasiPreview1Fs,
   OFLAGS_CREAT,
   OFLAGS_TRUNC,
   RIGHTS_FD_READ,
   RIGHTS_FD_WRITE,
   WASI_ERRNO,
-  createWasiPreview1Fs,
 } from "../../packages/pgwasm/src/opfs/wasi/preview1";
 import { startBrokerWorker, startWasiWorker } from "./support/pgwasm-opfs/broker-harness";
 import type { BrokerWorkerHandle, RemoteWasiHandle } from "./support/pgwasm-opfs/broker-harness";

@@ -1,20 +1,20 @@
 import {
-  readShapeTier,
   type JwtClaims,
   type PredicateValue,
+  readShapeTier,
   type SyncTableEntry,
   type SyncTableRegistry,
 } from "@pgxsinkit/contracts";
 
 import {
+  type CompiledShapeRequest,
   compileShapeRequest,
   fingerprintShapeRequest,
   resolveEntryByShapeKey,
-  type CompiledShapeRequest,
 } from "./compile";
-import { EntitlementsUnavailableError, type EntitlementSet } from "./edge";
-import { CircuitsEngineError, type CircuitsEngineClient } from "./engine-client";
-import { DEFAULT_STREAM_TOKEN_TTL_SECONDS, mintStreamToken, verifyStreamToken, type StreamGrant } from "./stream-token";
+import { type EntitlementSet, EntitlementsUnavailableError } from "./edge";
+import { type CircuitsEngineClient, CircuitsEngineError } from "./engine-client";
+import { DEFAULT_STREAM_TOKEN_TTL_SECONDS, mintStreamToken, type StreamGrant, verifyStreamToken } from "./stream-token";
 import type { CircuitsShapeHandle, CreateShapeRequest } from "./wire";
 
 /**

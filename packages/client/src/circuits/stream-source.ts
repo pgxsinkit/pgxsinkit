@@ -4,13 +4,13 @@ import { parseRetryAfterMs } from "../retry-after";
 import {
   classifyStatus,
   failedRead,
+  type ReadPosition,
   readRequestUrl,
+  type ReadResponse,
   readResponse,
   retryDelayMs,
   sleep,
   StreamReadError,
-  type ReadPosition,
-  type ReadResponse,
 } from "./long-poll";
 
 /** The resume position of a fresh subscription — the start of the stream. */

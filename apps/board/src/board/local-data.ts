@@ -1,8 +1,8 @@
 import { storeIndexedDbDatabaseName } from "@pgxsinkit/client";
 
 import {
-  type DeleteLocalDataOutcome,
   deleteAllLocalBoardDataWith,
+  type DeleteLocalDataOutcome,
   type DeletionResult,
   type WipeIdbFactorySurface,
   type WipeStorageSurface,

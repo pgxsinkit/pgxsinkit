@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 // the build falls back to loading the artefacts itself.
 
 import { cBuildArtefacts, type CBuildAssets, createCBuild } from "../../packages/pgwasm-c/src";
-import { pinnedCBuildArtefacts, type CBuildArtefactSet } from "../../packages/pgwasm-c/src/artefacts";
+import { type CBuildArtefactSet, pinnedCBuildArtefacts } from "../../packages/pgwasm-c/src/artefacts";
 import { C_BUILD_IDENTITY, createCBuildFrom } from "../../packages/pgwasm-c/src/build";
 import { compileModule } from "../../packages/pgwasm-c/src/host/artefact-loader";
 import { closeTestPgwasms, createTestPgwasm, scratchDir } from "./support/pgwasm";

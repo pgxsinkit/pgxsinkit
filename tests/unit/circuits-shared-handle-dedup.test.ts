@@ -6,13 +6,13 @@ import { startCircuitsSync } from "@pgxsinkit/client";
 import { defineReadProjection, defineSyncRegistry, defineSyncTable, type StreamEnvelope } from "@pgxsinkit/contracts";
 import {
   barrierPath,
+  type CircuitsEngineClient,
   createBarrierHandler,
   createRefreshHandler,
   createSubscribeHandler,
   importStreamTokenKey,
   refreshPath,
   subscribePath,
-  type CircuitsEngineClient,
 } from "@pgxsinkit/server";
 
 import { migrateSubscriptionMetadataTables } from "../../packages/client/src/sync/subscription-state";

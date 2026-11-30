@@ -12,15 +12,15 @@ import { defaultBackendChecked, opfsRepackedSwWarning } from "./backend-defaults
 import { classifyOpfsEngineClass } from "./engine-class";
 import {
   BATTERIES,
-  BENCH_BACKENDS,
   type BatteryBackendResult,
   type BatteryId,
   type BatteryResult,
   type BatteryStep,
+  BENCH_BACKENDS,
   type BenchBackend,
   type BenchResults,
-  parseRepackedExtentSize,
   parseEngine,
+  parseRepackedExtentSize,
   type SharedWorkerProof,
   type WorkerInbound,
   type WorkerOutbound,

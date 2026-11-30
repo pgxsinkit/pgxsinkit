@@ -17,10 +17,10 @@ import type { FilesystemDescription } from "@pgxsinkit/pgwasm/fs";
 import { live } from "@pgxsinkit/pgwasm/live";
 
 import {
-  type PgwasmClient,
   createPgwasmClient,
   createSyncClient,
   NonPersistentStoreError,
+  type PgwasmClient,
   type SyncClient,
 } from "../../packages/client/src/index";
 import { memoryStoreForTests, testStoreAcknowledgment } from "../../packages/client/src/testing";

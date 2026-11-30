@@ -1,8 +1,8 @@
 import { sql } from "drizzle-orm";
 
 import {
-  classifyTableApplyStrategy,
   type ApplyStrategy,
+  classifyTableApplyStrategy,
   type PredicateValue,
   type SyncTableRegistry,
 } from "@pgxsinkit/contracts";
@@ -10,8 +10,8 @@ import {
 // Fully internalized (ADR-0009); upstream compatibility is an explicit anti-goal (ADR-0028) — evolve freely.
 import type { Pgwasm, Transaction } from "@pgxsinkit/pgwasm";
 
-import { nowMs, type GroupBootStamp } from "../boot-report";
-import { resolveApplyTarget, type ApplyTarget } from "../local-tables";
+import { type GroupBootStamp, nowMs } from "../boot-report";
+import { type ApplyTarget, resolveApplyTarget } from "../local-tables";
 import {
   applyBulkDeletesToTable,
   applyInsertsToTable,
@@ -24,7 +24,7 @@ import { drizzleOverPg } from "../sync/drizzle-executor";
 import { foldChangeBatch } from "../sync/fold";
 import { getSubscriptionState, updateSubscriptionState } from "../sync/subscription-state";
 import type { InitialInsertMethod } from "../sync/types";
-import { envelopeToChange, type ChangeLike } from "./envelope-to-change";
+import { type ChangeLike, envelopeToChange } from "./envelope-to-change";
 import { createShapeGroup, type ShapeGroup } from "./shape-group";
 import { StreamInbox } from "./stream-inbox";
 import type { StreamSourceOptions } from "./stream-source";

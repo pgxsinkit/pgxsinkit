@@ -8,8 +8,8 @@ import {
 } from "../../apps/board/src/board/quiesce-destroy-core";
 import {
   createStoreRegistry,
-  idbNameForStore,
   fallbackStorePathForUser,
+  idbNameForStore,
   retainObsoletePaths,
   storePathForStore,
   type StoreRegistryAdapters,

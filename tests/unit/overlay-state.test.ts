@@ -1,8 +1,7 @@
-import { describe, expect, it } from "bun:test";
-import { mock } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
-import { bigint, boolean, text, uuid, varchar, type PgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, type PgColumn, text, uuid, varchar } from "drizzle-orm/pg-core";
 
 import { getJournalTable, getOverlayTable } from "@pgxsinkit/client";
 import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";

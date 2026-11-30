@@ -8,11 +8,11 @@
 import { fkSyncRegistry } from "@pgxsinkit/schema";
 
 import {
-  attachSyncClient,
   type AttachedSyncClient,
+  attachSyncClient,
   type AttachSyncClientOptions,
-  createPgwasmClient,
   createOpfsEffects,
+  createPgwasmClient,
   createSyncClient,
   destroyStoreArtifacts,
   EngineRelocatedError,

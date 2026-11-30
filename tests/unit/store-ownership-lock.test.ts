@@ -9,8 +9,8 @@ import { describe, expect, test } from "bun:test";
 import { createOpfsEffects, type DirLike } from "../../packages/client/src/opfs-effects";
 import {
   acquireStoreOwnership,
-  StoreOwnershipWaitError,
   type OwnershipLocks,
+  StoreOwnershipWaitError,
 } from "../../packages/client/src/store-ownership-lock";
 import { storeOwnershipLockName } from "../../packages/client/src/store-path";
 

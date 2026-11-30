@@ -19,7 +19,7 @@
 import path from "node:path";
 
 import { ARTEFACT_RELEASE as CURRENT_RELEASE } from "../packages/pgwasm-c/src/artefact-pins";
-import { releaseAssetUrl, sha256, type ArtefactPin } from "./pgwasm-artefacts";
+import { type ArtefactPin, releaseAssetUrl, sha256 } from "./pgwasm-artefacts";
 
 export const RELEASE_REPOSITORY = "pgxsinkit/pgwasm-postgres";
 
@@ -251,7 +251,7 @@ const HEADERS: Readonly<Record<string, string>> = {
 `,
 };
 
-/** The formatter's line width (`.oxfmtrc.jsonc`): the rendered pins are already formatted. */
+/** The formatter's line width (`bunfig.toml`): the rendered pins are already formatted. */
 const PRINT_WIDTH = 120;
 
 /** `key: value,` at `indent`, on one line when it fits, else with the value on the next (as bun fmt breaks it). */

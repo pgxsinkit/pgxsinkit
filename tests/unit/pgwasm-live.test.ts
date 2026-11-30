@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
 import type { Results, Transaction } from "../../packages/pgwasm/src";
-import { live, type Change, type LiveQueryResults, type PgwasmWithLive } from "../../packages/pgwasm/src/live";
+import { type Change, live, type LiveQueryResults, type PgwasmWithLive } from "../../packages/pgwasm/src/live";
 import { closeTestPgwasms, createTestPgwasm } from "./support/pgwasm";
 import { deliveriesReach, quietFor, Recorder } from "./support/pgwasm-live";
 import { rejectionOf } from "./support/rejection";

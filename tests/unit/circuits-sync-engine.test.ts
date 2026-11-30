@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { asc, eq } from "drizzle-orm";
 import { boolean, text, uuid } from "drizzle-orm/pg-core";
 
-import { syncCircuitsShapes, type ConvergenceBarrier } from "@pgxsinkit/client";
+import { type ConvergenceBarrier, syncCircuitsShapes } from "@pgxsinkit/client";
 import { defineSyncRegistry, defineSyncTable, type StreamEnvelope } from "@pgxsinkit/contracts";
 import type { Pgwasm } from "@pgxsinkit/pgwasm";
 

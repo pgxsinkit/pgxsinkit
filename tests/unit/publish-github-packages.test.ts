@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { SKILL_PIN_PLACEHOLDER } from "../../scripts/lib/skill-pins";
 import {
   type Manifest,
-  type VersionContext,
   maxCore,
   nextPatch,
   pinSiblingDeps,
@@ -15,6 +14,7 @@ import {
   skillPinViolations,
   stampSkillPins,
   targetVersion,
+  type VersionContext,
 } from "../../scripts/publish-github-packages";
 
 const devCtx: VersionContext = {

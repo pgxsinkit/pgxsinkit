@@ -1,5 +1,5 @@
-import { and, eq, sql, type AnyRelations } from "drizzle-orm";
-import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core";
+import { and, type AnyRelations, eq, sql } from "drizzle-orm";
+import { type AnyPgTable, getTableConfig } from "drizzle-orm/pg-core";
 import type { PgAsyncDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { getColumns } from "drizzle-orm/utils";
 import { createSchemaFactory } from "drizzle-orm/zod";
@@ -28,11 +28,11 @@ import { logOperation, logOperationSafely } from "../operations-log/writer";
 import type { FetchHandler } from "../router";
 import { readSqlState } from "../sql-state";
 import {
+  type ApplyFunctionRenderOptions,
   executePlpgsqlBatch,
   expectedApplyFingerprint,
-  resolveApplyFunctionSchema,
-  type ApplyFunctionRenderOptions,
   type MutationConflict,
+  resolveApplyFunctionSchema,
   verifyRlsAuthHelpers,
 } from "./plpgsql-apply";
 import type { TransactionClient } from "./types";

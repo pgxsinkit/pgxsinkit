@@ -1,17 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 
 import type { SQL } from "drizzle-orm";
-import { getTableConfig, PgDialect, pgRole, pgTable, uuid, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, getTableConfig, PgDialect, pgRole, pgTable, uuid } from "drizzle-orm/pg-core";
 
 import { BOARD_ADMIN_PREDICATE_SQL } from "@pgxsinkit/board-schema";
 import {
   buildSupabaseGrantScopeNativePolicies,
   buildSupabaseOwnerOrAdminNativePolicies,
   buildSupabaseOwnerOrAdminPredicateSqlText,
-  resolveGrantScopeAccess,
-  resolveOwnerOrAdminAccess,
   type GrantScopeAccessOptions,
   type JwtClaims,
+  resolveGrantScopeAccess,
+  resolveOwnerOrAdminAccess,
 } from "@pgxsinkit/contracts";
 import type { Pgwasm } from "@pgxsinkit/pgwasm";
 
@@ -89,7 +89,7 @@ function renderPolicyText(table: AnyPgTable, command: string): string {
 
 let db: Pgwasm;
 
-async function useClaims(claims: JwtClaims): Promise<void> {
+async function setClaims(claims: JwtClaims): Promise<void> {
   await db.query(`select set_config('request.jwt.claims', $1, false)`, [JSON.stringify(claims)]);
 }
 
@@ -140,7 +140,7 @@ afterAll(closeOpenTestPgwasms);
 
 describe("malformed claim arrays deny in RLS instead of erroring (owner-or-admin)", () => {
   it("grants the admin bypass on a well-formed roles array (the guard leaves the happy path alone)", async () => {
-    await useClaims(roleClaims(STRANGER, ["admin"]));
+    await setClaims(roleClaims(STRANGER, ["admin"]));
     expect(await visibleIds("mc_projects")).toEqual([OWNER, STRANGER]);
   });
 
@@ -153,12 +153,12 @@ describe("malformed claim arrays deny in RLS instead of erroring (owner-or-admin
 
       // …and the policy agrees: the caller sees their OWN row and nothing else, rather than raising
       // "cannot extract elements from a scalar/object".
-      await useClaims(claims);
+      await setClaims(claims);
       expect(await visibleIds("mc_projects")).toEqual([OWNER]);
     });
 
     it(`rejects a write by POLICY, not by execution error, for ${label}`, async () => {
-      await useClaims(roleClaims(STRANGER, roles));
+      await setClaims(roleClaims(STRANGER, roles));
 
       const message = await errorFrom(() =>
         db.query(`insert into mc_projects (id, owner_id) values (gen_random_uuid(), $1)`, [OWNER]),
@@ -170,11 +170,11 @@ describe("malformed claim arrays deny in RLS instead of erroring (owner-or-admin
   }
 
   it("denies the board's hand-rolled Admin predicate the same way", async () => {
-    await useClaims(roleClaims(OWNER, ["admin"]));
+    await setClaims(roleClaims(OWNER, ["admin"]));
     expect(await visibleIds("mc_board_rows")).toEqual([OWNER]);
 
     for (const roles of Object.values(malformedRoles)) {
-      await useClaims(roleClaims(OWNER, roles));
+      await setClaims(roleClaims(OWNER, roles));
       expect(await visibleIds("mc_board_rows")).toEqual([]);
     }
   });
@@ -185,10 +185,10 @@ describe("malformed claim arrays deny in RLS instead of erroring (grant scope)",
   const bypassGrant = { role: "platform_admin", scope: { kind: "platform" } };
 
   it("still resolves a well-formed grant set and bypass grant", async () => {
-    await useClaims(grantClaims(OWNER, [teacherGrant]));
+    await setClaims(grantClaims(OWNER, [teacherGrant]));
     expect(await visibleIds("mc_enrolments")).toEqual([OFFERING]);
 
-    await useClaims(grantClaims(OWNER, [bypassGrant]));
+    await setClaims(grantClaims(OWNER, [bypassGrant]));
     expect(await visibleIds("mc_enrolments")).toEqual([]); // no bypass declared on this table
     expect(await visibleIds("mc_bypass_enrolments")).toEqual([OFFERING, OTHER_OFFERING]);
   });
@@ -202,13 +202,13 @@ describe("malformed claim arrays deny in RLS instead of erroring (grant scope)",
       expect(resolveGrantScopeAccess(claims, bypassDeclaration)).toEqual({ bypass: false, ids: [] });
 
       // …and both policies deny rather than raising an execution error.
-      await useClaims(claims);
+      await setClaims(claims);
       expect(await visibleIds("mc_enrolments")).toEqual([]);
       expect(await visibleIds("mc_bypass_enrolments")).toEqual([]);
     });
 
     it(`rejects a write by POLICY, not by execution error, for ${label}`, async () => {
-      await useClaims(grantClaims(OWNER, grants));
+      await setClaims(grantClaims(OWNER, grants));
 
       for (const table of ["mc_enrolments", "mc_bypass_enrolments"]) {
         const message = await errorFrom(() =>

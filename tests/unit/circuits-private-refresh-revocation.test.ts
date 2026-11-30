@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 
 import { text, uuid } from "drizzle-orm/pg-core";
 
-import { DENY_ALL_PREDICATE, defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
+import { defineSyncRegistry, defineSyncTable, DENY_ALL_PREDICATE } from "@pgxsinkit/contracts";
 import {
   authorizeStreamRead,
+  type CircuitsEngineClient,
   importStreamTokenKey,
   refreshStreamToken,
   subscribeToShapes,
-  type CircuitsEngineClient,
 } from "@pgxsinkit/server";
 
 const NOW = 1_700_000_000;

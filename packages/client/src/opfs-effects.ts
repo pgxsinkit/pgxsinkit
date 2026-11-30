@@ -13,7 +13,7 @@
 // swallowed (deleteSentinel, deleteStoreDirectory). `observeCommitmentNamespace` never creates and never
 // throws — a root/API failure reads as `"unobservable"` (present absence is not historical proof).
 
-import { withStoreOwnership, type OwnershipLocks } from "./store-ownership-lock";
+import { type OwnershipLocks, withStoreOwnership } from "./store-ownership-lock";
 import { opfsCommitmentSentinelPath, opfsStoreDirectoryPath } from "./store-path";
 
 /**

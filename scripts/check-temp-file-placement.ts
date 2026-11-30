@@ -17,13 +17,11 @@ const allowedRootEntries = new Set([
   ".github",
   ".gitignore",
   ".intent",
-  // Committed bunfig.toml — bun's native config (the shared `bun test` preload).
+  // Shared Bun test, lint and format configuration.
   "bunfig.toml",
   // CI-written GitHub Packages auth for the publish job (gitignored); also written locally when
   // previewing the CI publish path.
   ".npmrc",
-  ".oxfmtrc.jsonc",
-  ".oxlintrc.jsonc",
   ".vscode",
   "AGENTS.md",
   "CLAUDE.md",

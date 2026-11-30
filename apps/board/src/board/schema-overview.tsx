@@ -1,6 +1,6 @@
 import { Badge, Button, Group, Paper, Stack, Table, Text, Title, Tooltip } from "@mantine/core";
 import { count, eq, like, or, sql } from "drizzle-orm";
-import { pgSchema, text, union, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, pgSchema, text, union } from "drizzle-orm/pg-core";
 import { useEffect, useMemo, useState } from "react";
 
 import { boardMemberRegistry, boardSyncRegistry } from "@pgxsinkit/board-schema";

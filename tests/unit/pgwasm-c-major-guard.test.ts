@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 import { cBuild, PostgresVersionMismatchError } from "../../packages/pgwasm-c/src";
 import { DataFormatMismatchError } from "../../packages/pgwasm/src";

@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 
-import { identifier, PgwasmClosedError, type Pgwasm, type Transaction } from "../../packages/pgwasm/src";
+import { identifier, type Pgwasm, PgwasmClosedError, type Transaction } from "../../packages/pgwasm/src";
 import { closeTestPgwasms, createTestPgwasm } from "./support/pgwasm";
 import { rejectionOf } from "./support/rejection";
 

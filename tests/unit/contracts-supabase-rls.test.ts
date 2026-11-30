@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { SQL } from "drizzle-orm";
-import { boolean, PgDialect, pgRole, pgTable, uuid, varchar, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, boolean, PgDialect, pgRole, pgTable, uuid, varchar } from "drizzle-orm/pg-core";
 
 import {
   buildMembershipShapePredicate,
@@ -16,11 +16,11 @@ import {
   isInSubqueryPredicate,
   isNotPredicate,
   isOrPredicate,
-  resolveOwnerOrAdminAccess,
-  supabaseOwnerOrAdminDefaults,
   type JwtClaims,
   type Predicate,
+  resolveOwnerOrAdminAccess,
   type SupabaseMembershipShapeColumns,
+  supabaseOwnerOrAdminDefaults,
 } from "@pgxsinkit/contracts";
 
 type NativeSqlChunk = {

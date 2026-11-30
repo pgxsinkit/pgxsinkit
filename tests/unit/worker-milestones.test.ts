@@ -8,8 +8,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 //      BEFORE the milestone broadcasts (message-order proof), and a write issued the instant attach resolves
 //      — before the engine's `writeReady` — completes once the write runtime is up, with no error and no hang.
 
-import { bigint, boolean, uuid, varchar } from "drizzle-orm/pg-core";
-import { pgTable } from "drizzle-orm/pg-core";
+import { bigint, boolean, pgTable, uuid, varchar } from "drizzle-orm/pg-core";
 
 import { defineSyncRegistry, defineSyncTable, type SyncTableRegistry } from "@pgxsinkit/contracts";
 import type { Pgwasm } from "@pgxsinkit/pgwasm";

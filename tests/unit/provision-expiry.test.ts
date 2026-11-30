@@ -24,10 +24,10 @@ import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
 
 import {
   attachSyncClient,
-  type PgwasmClient,
   defineSyncWorker,
   identityCodec,
   isBridgeEnvelope,
+  type PgwasmClient,
   postBridgeMessage,
   type SyncWorkerHost,
 } from "../../packages/client/src/index";

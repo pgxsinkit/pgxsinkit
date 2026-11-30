@@ -10,8 +10,8 @@ import {
   defineSyncRegistry,
   defineSyncTable,
   deniesAllRows,
-  p,
   type JwtClaims,
+  p,
   type Predicate,
 } from "@pgxsinkit/contracts";
 

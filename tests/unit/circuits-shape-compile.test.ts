@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { boolean, text, uuid } from "drizzle-orm/pg-core";
 
-import { DENY_ALL_PREDICATE, defineSyncRegistry, defineSyncTable, p, readShapeTier } from "@pgxsinkit/contracts";
+import { defineSyncRegistry, defineSyncTable, DENY_ALL_PREDICATE, p, readShapeTier } from "@pgxsinkit/contracts";
 import { compileShapeRequest, createCircuitsEngineClient } from "@pgxsinkit/server";
 
 // The control plane's shape-creation path (ADR-0055): a declared shape plus its tier's inputs

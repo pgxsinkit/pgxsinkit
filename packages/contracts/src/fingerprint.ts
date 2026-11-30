@@ -1,4 +1,4 @@
-import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, getTableConfig } from "drizzle-orm/pg-core";
 
 import type { RowFilterSpec } from "./config";
 import {

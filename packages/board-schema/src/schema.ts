@@ -5,8 +5,8 @@ import {
   clockMicrosecondsSql,
   defineSyncTable,
   DENY_ALL_PREDICATE,
-  p,
   type JwtClaims,
+  p,
   type Predicate,
   type SubqueryRef,
 } from "@pgxsinkit/contracts";

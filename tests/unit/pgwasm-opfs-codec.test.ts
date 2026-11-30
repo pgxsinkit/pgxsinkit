@@ -4,9 +4,6 @@ import { crc32, crc32WithZeroedRange } from "../../packages/pgwasm/src/opfs/core
 import {
   ACTIVATION_SLOT_BYTES,
   ARENA_HEADER_CHECKSUM_OFFSET,
-  FRAME_CHECKSUM_OFFSET,
-  METADATA_HEADER_BYTES,
-  METADATA_HEADER_CHECKSUM_OFFSET,
   decodeActivationSlot,
   decodeArenaHeader,
   decodeMetadataBase,
@@ -14,10 +11,13 @@ import {
   encodeActivationSlot,
   encodeArenaHeader,
   encodeMetadataBase,
-  encodeValidatedMetadataBase,
   encodeTxnFrame,
+  encodeValidatedMetadataBase,
+  FRAME_CHECKSUM_OFFSET,
   inspectMetadataBaseHeader,
   inspectTxnFrameHeader,
+  METADATA_HEADER_BYTES,
+  METADATA_HEADER_CHECKSUM_OFFSET,
   metadataBaseDigest,
   selectActivation,
   selectActivationPair,
@@ -37,10 +37,11 @@ import {
 } from "../../packages/pgwasm/src/opfs/core/limits";
 import {
   applyTxn,
+  canonicalStateView,
   createInitialState,
   estimateMetadataBasePayloadBytes,
-  planCreateFile,
   planChmod,
+  planCreateFile,
   planMkdir,
   planRename,
   planReserveQuarantine,
@@ -49,7 +50,6 @@ import {
   planUnlink,
   planUtimes,
   projectRepack,
-  canonicalStateView,
   validateState,
 } from "../../packages/pgwasm/src/opfs/core/state-machine";
 import type { TxnRecord, VfsState } from "../../packages/pgwasm/src/opfs/core/state-machine";

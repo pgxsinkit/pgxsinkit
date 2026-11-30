@@ -1,29 +1,29 @@
 import {
   ACTIVATION_SLOT_BYTES,
   encodeActivationSlot,
-  encodeValidatedMetadataBase,
   encodeTxnFrame,
+  encodeValidatedMetadataBase,
   metadataBaseDigest,
   txnFrameBytes,
 } from "./codec";
 import { CorruptStoreError, FS_ERRNO, FsError, StoreClosedError, StoreFailedError, StoreLimitError } from "./errors";
 import {
   ARENA_HEADER_BYTES,
+  checkedAdd,
+  checkedMultiply,
+  checkedSafeNumber,
+  checkedU64,
   MAX_ACTIVE_LOG_BYTES,
   MAX_ACTIVE_LOG_FRAMES,
   MAX_EXTENTS_PER_INODE,
   MAX_METADATA_BASE_WRITER_BYTES,
   SOFT_ACTIVE_LOG_BYTES,
   SOFT_ACTIVE_LOG_FRAMES,
-  checkedAdd,
-  checkedMultiply,
-  checkedSafeNumber,
-  checkedU64,
 } from "./limits";
 import { openMetadataStore } from "./metadata-store";
 import type { OpenedMetadataStore } from "./metadata-store";
 import { encodedUtf8Length } from "./path";
-import { PortWriteError, arenaByteOffset, metadataFileName, truncateChecked, writeExact } from "./port";
+import { arenaByteOffset, metadataFileName, PortWriteError, truncateChecked, writeExact } from "./port";
 import type { RepackedFileHandle, RepackedPort } from "./port";
 import {
   applyTxn,

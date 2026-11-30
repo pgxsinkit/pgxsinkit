@@ -66,9 +66,9 @@ describe("opfs-repacked bounded persistence port", () => {
       { name: "unexpected.bin", kind: "file" },
     ]);
     port.injectFault({ operation: "enumerate", label: "store.enumerate", outcome: "throw-before" });
-    expect(port.enumerate("store.enumerate")).rejects.toThrow("injected enumerate failure");
+    await expect(port.enumerate("store.enumerate")).rejects.toThrow("injected enumerate failure");
     port.injectFault({ operation: "acquire", label: "store.acquire.arena", outcome: "throw-after" });
-    expect(port.acquire("arena.bin", "store.acquire.arena")).rejects.toThrow("injected acquire failure");
+    await expect(port.acquire("arena.bin", "store.acquire.arena")).rejects.toThrow("injected acquire failure");
     expect(await port.enumerate("store.enumerate")).toContainEqual({ name: "arena.bin", kind: "file" });
     expect(await port.acquire("arena.bin", "store.acquire.arena")).toBeDefined();
   });

@@ -9,7 +9,7 @@
 // into the build output under `vite build`, so the warm always points at the deployment's real assets.
 
 import { syncDebug, timeAsync } from "@pgxsinkit/client";
-import { type CBuildAssets, cBuildArtefacts } from "@pgxsinkit/pgwasm-c";
+import { cBuildArtefacts, type CBuildAssets } from "@pgxsinkit/pgwasm-c";
 
 // Module-singleton: one warm per page load, shared by the login-screen prime (fire-and-forget) and the
 // client boot (which passes the resolved promise through). A rejected warm clears the cache so a later

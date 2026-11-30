@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 
-import { quoteIdentifier, type PredicateValue } from "@pgxsinkit/contracts";
+import { type PredicateValue, quoteIdentifier } from "@pgxsinkit/contracts";
 // Started life as a copy of @electric-sql/pglite-sync (Apache-2.0, © ElectricSQL — see NOTICE).
 // Fully internalized (ADR-0009); upstream compatibility is an explicit anti-goal (ADR-0028) — evolve freely.
 import type { Pgwasm, Transaction } from "@pgxsinkit/pgwasm";

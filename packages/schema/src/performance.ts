@@ -1,4 +1,4 @@
-import { bigint, getTableConfig, pgSchema, type AnyPgTable, uuid, varchar } from "drizzle-orm/pg-core";
+import { type AnyPgTable, bigint, getTableConfig, pgSchema, uuid, varchar } from "drizzle-orm/pg-core";
 import { authenticatedRole } from "drizzle-orm/supabase";
 import { getColumns } from "drizzle-orm/utils";
 
@@ -8,8 +8,8 @@ import {
   buildSupabaseOwnerOrAdminNativePolicies,
   defineSyncTable,
   escapeSqlLiteral as escapeSqlString,
-  quoteIdentifier as quoteIdent,
   type Predicate,
+  quoteIdentifier as quoteIdent,
   type SyncTableEntry,
   type SyncTableRegistry,
 } from "@pgxsinkit/contracts";

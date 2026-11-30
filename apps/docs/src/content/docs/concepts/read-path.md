@@ -149,21 +149,6 @@ cannot see — use `client.queryRaw({ use, build })` instead and list those rela
 activated before the query runs. Pure Drizzle never needs `use`. (The reactive equivalents follow the same
 split: `useLiveDrizzleRows` for pure reads, `useLiveQueryRaw({ use, build })` for raw fragments.)
 
-:::tip[Lint the split]
-`@pgxsinkit/client` ships an oxlint rule that enforces this at authoring time. Enable it in your
-`.oxlintrc.jsonc` and it flags a raw ``sql`…` `` fragment on the pure path (use `queryRaw`) and a redundant
-`use` on a pure builder (autofixable) — the two facts the type system can't see:
-
-```jsonc
-{
-  "jsPlugins": ["@pgxsinkit/client/oxlint"],
-  "rules": { "pgxsinkit/guarded-query-purity": "error" },
-}
-```
-
-The rule versions with the `@pgxsinkit/client` you have installed. (oxlint `jsPlugins` is currently alpha.)
-:::
-
 Which relation you select **from** depends on the entry's mode:
 
 - A **readonly** entry syncs only its base table — read it from the entry's `.table`.
@@ -195,7 +180,7 @@ generates a small cluster of relations — the synced read cache, the `_overlay`
 hand-written SQL:
 
 ```ts
-import { getOverlayTable, getSyncStateView, getJournalTable } from "@pgxsinkit/client";
+import { getJournalTable, getOverlayTable, getSyncStateView } from "@pgxsinkit/client";
 
 // Typed by property key when the registry is concretely typed:
 const overlay = getOverlayTable(registry, "report");

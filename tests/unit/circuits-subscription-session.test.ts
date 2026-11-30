@@ -7,14 +7,14 @@ import { defineSyncRegistry, defineSyncTable, p } from "@pgxsinkit/contracts";
 import {
   authorizeStreamRead,
   barrierPath,
+  type CircuitsEngineClient,
   createBarrierHandler,
   createRefreshHandler,
   createSubscribeHandler,
+  type EntitlementSet,
   importStreamTokenKey,
   refreshPath,
   subscribePath,
-  type CircuitsEngineClient,
-  type EntitlementSet,
 } from "@pgxsinkit/server";
 
 // The subscribe/re-mint round trip, client against the REAL server handlers rather than a mocked

@@ -1,19 +1,19 @@
 import { getTableName, sql } from "drizzle-orm";
-import { getTableConfig, type AnyPgTable, type PgAsyncDatabase, type PgQueryResultHKT } from "drizzle-orm/pg-core";
+import { type AnyPgTable, getTableConfig, type PgAsyncDatabase, type PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { getColumns } from "drizzle-orm/utils";
 
 import {
+  type BatchMutationRequest,
   buildRoleGuardedStatement,
   CLOCK_US_CALL_SQL_TEXT,
   escapeSqlLiteral as toSqlLiteral,
   getProjectedColumns,
   hashString,
   isManagedFieldGuarded,
-  quoteIdentifier as quoteIdent,
-  resolveServerVersionColumnName,
-  type BatchMutationRequest,
   type ManagedFieldApplyOn,
+  quoteIdentifier as quoteIdent,
   type RegistryRelations,
+  resolveServerVersionColumnName,
   type SyncTableEntry,
   type SyncTableRegistry,
 } from "@pgxsinkit/contracts";

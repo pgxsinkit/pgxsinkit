@@ -1,11 +1,11 @@
 import { createContext, type DependencyList, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 
 import {
-  type PgwasmClient,
   type LiveRowsSubscription,
   type MutationListOptions,
   type MutationSummaryDetail,
   type MutationSummarySubscription,
+  type PgwasmClient,
   type SyncClient,
   syncDebug,
 } from "@pgxsinkit/client";

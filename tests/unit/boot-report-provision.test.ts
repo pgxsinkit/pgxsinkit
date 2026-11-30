@@ -12,7 +12,7 @@ import { integer, text } from "drizzle-orm/pg-core";
 
 import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
 
-import { type PgwasmClient, createPgwasmClient, createSyncClient } from "../../packages/client/src/index";
+import { createPgwasmClient, createSyncClient, type PgwasmClient } from "../../packages/client/src/index";
 import { memoryStoreForTests } from "../../packages/client/src/testing";
 
 const registry = defineSyncRegistry({

@@ -33,7 +33,7 @@ import {
 } from "./mutations/route";
 import { ensureOperationsLogSchema } from "./operations-log/ddl";
 import type { OperationsLogConfig } from "./operations-log/types";
-import { FetchRouter, type CorsScope } from "./router";
+import { type CorsScope, FetchRouter } from "./router";
 
 const defaultAllowedOrigins = ["http://localhost:5173", "http://localhost:5174"];
 

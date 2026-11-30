@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
-import { DatabaseError, TransactionAbortedError, type Transaction } from "../../packages/pgwasm/src";
+import { DatabaseError, type Transaction, TransactionAbortedError } from "../../packages/pgwasm/src";
 import { closeTestPgwasms, createTestPgwasm } from "./support/pgwasm";
 import { rejectionOf } from "./support/rejection";
 

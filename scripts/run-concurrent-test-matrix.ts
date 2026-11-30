@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 
 import {
-  concurrentPerfPresetKeys,
-  concurrentPerfScenarioKeys,
   type ConcurrentPerfPresetKey,
+  concurrentPerfPresetKeys,
   type ConcurrentPerfScenarioKey,
+  concurrentPerfScenarioKeys,
 } from "../tests/performance/support/scenario";
 
 interface MatrixCaseFailure {

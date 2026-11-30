@@ -1,5 +1,5 @@
 [tools]
-bun = "1.4.5"
+bun = "canary"
 node = "26"
 
 [tasks.install]
@@ -8,7 +8,7 @@ run = "mise install && bun install"
 
 [tasks.check]
 description = "Run the standard repository validation suite"
-run = "bun run format-check && bun run lint-check && bun run test"
+run = "bun run validate"
 
 [tasks.infra-up]
 description = "Start PostgreSQL and the Circuits stack locally"

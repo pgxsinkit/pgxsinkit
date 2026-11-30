@@ -1,5 +1,5 @@
 import { operationsLogTable } from "./schema";
-import type { OpsLogEntry, OperationsLogConfig, SqlExecutor } from "./types";
+import type { OperationsLogConfig, OpsLogEntry, SqlExecutor } from "./types";
 
 function toJsonValue(value: unknown): unknown {
   if (value === undefined) {

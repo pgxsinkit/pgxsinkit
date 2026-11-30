@@ -5,12 +5,12 @@ import {
   ACTIVATION_CHECKSUM_OFFSET,
   ACTIVATION_SLOT_BYTES,
   ARENA_HEADER_CHECKSUM_OFFSET,
-  METADATA_HEADER_BYTES,
-  METADATA_HEADER_CHECKSUM_OFFSET,
   encodeActivationSlot,
   encodeArenaHeader,
   encodeMetadataBase,
   encodeTxnFrame,
+  METADATA_HEADER_BYTES,
+  METADATA_HEADER_CHECKSUM_OFFSET,
   metadataBaseDigest,
 } from "../../packages/pgwasm/src/opfs/core/codec";
 import {

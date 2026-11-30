@@ -6,11 +6,13 @@ import { BufferReader } from "./buffer-reader";
 import {
   AuthenticationCleartextPassword,
   AuthenticationMD5Password,
+  type AuthenticationMessage,
   AuthenticationOk,
   AuthenticationSASL,
   AuthenticationSASLContinue,
   AuthenticationSASLFinal,
   BackendKeyDataMessage,
+  type BackendMessage,
   bindComplete,
   closeComplete,
   CommandCompleteMessage,
@@ -21,6 +23,7 @@ import {
   DataRowMessage,
   emptyQuery,
   Field,
+  type MessageName,
   noData,
   NoticeMessage,
   NotificationResponseMessage,
@@ -31,11 +34,8 @@ import {
   ReadyForQueryMessage,
   replicationStart,
   RowDescriptionMessage,
-  type AuthenticationMessage,
-  type BackendMessage,
-  type MessageName,
 } from "./messages";
-import { Modes, type BufferParameter } from "./types";
+import { type BufferParameter, Modes } from "./types";
 
 // Every message starts with one type byte and an int32 length that counts itself but not the type.
 const CODE_LENGTH = 1;

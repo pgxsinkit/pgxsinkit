@@ -19,11 +19,11 @@ import {
 } from "drizzle-orm";
 import {
   alias,
+  type AnyPgTable,
   getTableConfig,
   getViewConfig,
-  PgDialect,
-  type AnyPgTable,
   type PgColumn,
+  PgDialect,
   type PgInsertValue,
 } from "drizzle-orm/pg-core";
 

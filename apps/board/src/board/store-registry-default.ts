@@ -1,9 +1,9 @@
 import {
   type BridgePort,
-  type PgwasmClient,
   createPgwasmClient,
   createStoreEngineResolver,
   destroyStoreArtifacts,
+  type PgwasmClient,
   provisionSyncWorker,
   quiesceStoreWorker,
 } from "@pgxsinkit/client";

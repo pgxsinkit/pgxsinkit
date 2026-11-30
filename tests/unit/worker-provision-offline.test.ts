@@ -16,10 +16,10 @@ import { live } from "@pgxsinkit/pgwasm/live";
 import {
   attachSyncClient,
   type BridgeEnvelope,
-  type PgwasmClient,
   defineSyncWorker,
   identityCodec,
   isBridgeEnvelope,
+  type PgwasmClient,
   provisionSyncWorker,
   type SyncWorkerHost,
 } from "../../packages/client/src/index";

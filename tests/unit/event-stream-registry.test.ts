@@ -12,10 +12,10 @@ import {
   diffRegistryAgainstLock,
   EVENT_STREAM_NAME_MAX_LENGTH,
   EVENT_STREAM_QUEUE_PREFIX,
+  type EventStreamRegistry,
   fingerprintRegistry,
   getSyncRegistryStreams,
   runRegistryCheck,
-  type EventStreamRegistry,
 } from "@pgxsinkit/contracts";
 
 // Event-stream registration (ADR-0053 decision 1): the Event lane's contract rides the sync registry —

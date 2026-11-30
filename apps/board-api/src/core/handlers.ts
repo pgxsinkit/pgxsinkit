@@ -6,9 +6,9 @@ import {
   createCircuitsEngineClient,
   createStreamGate,
   createSyncServer,
+  type EventsEnqueuedHook,
   importStreamTokenKey,
   STREAM_READ_EXPOSED_HEADERS,
-  type EventsEnqueuedHook,
 } from "@pgxsinkit/server";
 
 import { stripFunctionPrefix } from "./routing";

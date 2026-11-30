@@ -1,4 +1,4 @@
-import { sql, type SQL } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 
 /**
  * The BODY of the canonical microsecond clock — `clock_timestamp()` epoch microseconds as BIGINT.

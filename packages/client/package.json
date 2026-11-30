@@ -12,8 +12,7 @@
     "LICENSE",
     "LICENSE-APACHE-2.0",
     "NOTICE",
-    "skills",
-    "oxlint-plugin.js"
+    "skills"
   ],
   "type": "module",
   "main": "./dist/index.js",
@@ -30,8 +29,7 @@
     "./testing": {
       "types": "./dist/testing.d.ts",
       "default": "./dist/testing.js"
-    },
-    "./oxlint": "./oxlint-plugin.js"
+    }
   },
   "publishConfig": {
     "access": "public"

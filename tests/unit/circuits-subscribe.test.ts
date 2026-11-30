@@ -2,24 +2,24 @@ import { describe, expect, it } from "bun:test";
 
 import { boolean, text, uuid } from "drizzle-orm/pg-core";
 
-import { DENY_ALL_PREDICATE, defineSyncRegistry, defineSyncTable, p } from "@pgxsinkit/contracts";
+import { defineSyncRegistry, defineSyncTable, DENY_ALL_PREDICATE, p } from "@pgxsinkit/contracts";
 import {
   authorizeStreamRead,
+  type CircuitsEngineClient,
   CircuitsEngineError,
   CircuitsLeaseConfigError,
   createBarrierHandler,
   createCircuitsEngineClient,
   createRefreshHandler,
+  type CreateShapeRequest,
   createSubscribeHandler,
+  type EntitlementSet,
   fingerprintShapeRequest,
   importStreamTokenKey,
   mintStreamToken,
   refreshStreamToken,
   subscribeToShapes,
   verifyStreamToken,
-  type CircuitsEngineClient,
-  type CreateShapeRequest,
-  type EntitlementSet,
 } from "@pgxsinkit/server";
 
 // The control plane's subscribe path end to end (bar the live entitlement source): compile, check

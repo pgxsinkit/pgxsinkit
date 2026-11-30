@@ -1,17 +1,15 @@
 import { describe, expect, it } from "bun:test";
 
-import { bigint, pgTable, uuid, varchar } from "drizzle-orm/pg-core";
-import { getTableConfig } from "drizzle-orm/pg-core";
+import { bigint, getTableConfig, pgTable, uuid, varchar } from "drizzle-orm/pg-core";
 import { getColumns } from "drizzle-orm/utils";
 
 import {
   authoritativeWriteRequestSchema,
   buildOwnershipShapePredicate,
-  DENY_ALL_PREDICATE,
-  p,
   defineReadProjection,
   defineSyncRegistry,
   defineSyncTable,
+  DENY_ALL_PREDICATE,
   deriveSyncColumnTypes,
   getProjectedColumnNames,
   getSyncRegistrySchema,
@@ -20,6 +18,7 @@ import {
   type JwtClaims,
   mutationAckSchema,
   mutationEnvelopeSchema,
+  p,
   type SyncTableEntry,
 } from "@pgxsinkit/contracts";
 import { buildSyntheticRegistry, buildSyntheticRegistrySchemaName, demoSyncRegistry } from "@pgxsinkit/schema";

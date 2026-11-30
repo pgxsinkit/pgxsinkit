@@ -7,7 +7,7 @@ import {
   PgDumpSessionError,
   PgDumpUnsupportedBuildError,
 } from "../../packages/pgwasm-pg-dump/src";
-import { PgwasmFailedError, UnsupportedFeatureError, type Pgwasm } from "../../packages/pgwasm/src";
+import { type Pgwasm, PgwasmFailedError, UnsupportedFeatureError } from "../../packages/pgwasm/src";
 import { live } from "../../packages/pgwasm/src/live";
 import { serialize } from "../../packages/pgwasm/src/protocol";
 import { closeTestPgwasms, createTestPgwasm } from "./support/pgwasm";

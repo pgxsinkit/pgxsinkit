@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { RepackedSyncClient } from "../../packages/pgwasm/src/opfs/broker/client";
 import {
+  createWasiPreview1Fs,
+  normalizeWasiPath,
   OFLAGS_CREAT,
   OFLAGS_DIRECTORY,
   OFLAGS_TRUNC,
@@ -9,13 +11,11 @@ import {
   RIGHTS_FD_WRITE,
   WASI_ERRNO,
   WASI_FILETYPE,
-  createWasiPreview1Fs,
-  normalizeWasiPath,
 } from "../../packages/pgwasm/src/opfs/wasi/preview1";
 import type { WasiPreview1Fs } from "../../packages/pgwasm/src/opfs/wasi/preview1";
 import { startBrokerWorker } from "./support/pgwasm-opfs/broker-harness";
 import type { BrokerWorkerHandle } from "./support/pgwasm-opfs/broker-harness";
-import { GuestMemory, decodeDirents } from "./support/pgwasm-opfs/wasi-guest";
+import { decodeDirents, GuestMemory } from "./support/pgwasm-opfs/wasi-guest";
 
 // Directory fds are the part of the adapter with no counterpart in the store: the store cannot open a
 // directory at all, so a directory fd is a remembered path plus a listing snapshot. Everything here is

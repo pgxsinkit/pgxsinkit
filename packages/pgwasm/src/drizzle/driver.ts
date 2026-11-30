@@ -12,7 +12,7 @@ import type { AnyRelations, EmptyRelations } from "drizzle-orm/relations";
 import { PgwasmError } from "../errors";
 import type { Pgwasm } from "../interface";
 import { pgwasmCodecs } from "./codecs";
-import { PgwasmSession, type PgwasmQueryResultHKT, type PgwasmSessionClient } from "./session";
+import { type PgwasmQueryResultHKT, PgwasmSession, type PgwasmSessionClient } from "./session";
 
 export class PgwasmDatabase<TRelations extends AnyRelations = EmptyRelations> extends PgAsyncDatabase<
   PgwasmQueryResultHKT,

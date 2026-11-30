@@ -10,11 +10,11 @@ import {
   defineEventStream,
   defineSyncRegistry,
   defineSyncTable,
+  type EventAck,
+  type JwtClaims,
   MAX_EVENT_PAYLOAD_BYTES,
   MAX_EVENT_REQUEST_BYTES,
   MAX_EVENTS_PER_BATCH,
-  type EventAck,
-  type JwtClaims,
 } from "@pgxsinkit/contracts";
 import { createSyncServer, type EventGateInput } from "@pgxsinkit/server";
 

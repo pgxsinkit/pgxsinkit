@@ -3,15 +3,15 @@ import { expect, test } from "bun:test";
 import { text, uuid } from "drizzle-orm/pg-core";
 
 import { openSubscriptionSession } from "@pgxsinkit/client";
-import { DENY_ALL_PREDICATE, defineSyncRegistry, defineSyncTable, p, type StreamEnvelope } from "@pgxsinkit/contracts";
+import { defineSyncRegistry, defineSyncTable, DENY_ALL_PREDICATE, p, type StreamEnvelope } from "@pgxsinkit/contracts";
 import {
+  type CircuitsEngineClient,
   createReleaseHandler,
   createStreamGate,
   createSubscribeHandler,
   importStreamTokenKey,
   releasePath,
   subscribePath,
-  type CircuitsEngineClient,
 } from "@pgxsinkit/server";
 
 /**

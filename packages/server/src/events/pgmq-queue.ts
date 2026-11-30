@@ -1,17 +1,17 @@
 import { sql } from "drizzle-orm";
 
-import { eventQueueMessageSchema, type EventQueueMessage } from "@pgxsinkit/contracts";
+import { type EventQueueMessage, eventQueueMessageSchema } from "@pgxsinkit/contracts";
 
 import {
   assertEventQueueReceipts,
-  eventStreamQueueName,
-  MalformedEventQueueMessageError,
   type DeadLetteredEventMessage,
   type DeliveredEventMessage,
   type EventQueue,
   type EventQueueExecutor,
   type EventQueueReadOptions,
   type EventQueueReceipt,
+  eventStreamQueueName,
+  MalformedEventQueueMessageError,
 } from "./queue";
 
 /**

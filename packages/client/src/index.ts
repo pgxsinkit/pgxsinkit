@@ -7,16 +7,16 @@ import type {
   RegistryRelations,
   RegistryTables,
   RegistryViews,
-  SyncRuntimeStatus,
-  SyncTableCreateInput,
-  SyncTableEntry,
-  SyncStorageDeclaration,
-  SyncTableName,
-  SyncTableRegistry,
-  SyncTableUpdateInput,
   StorageBuild,
   StorageDurability,
   StoreBuildCheckSite,
+  SyncRuntimeStatus,
+  SyncStorageDeclaration,
+  SyncTableCreateInput,
+  SyncTableEntry,
+  SyncTableName,
+  SyncTableRegistry,
+  SyncTableUpdateInput,
   WriteMode,
 } from "@pgxsinkit/contracts";
 import {
@@ -42,7 +42,7 @@ import { live, type PgwasmWithLive } from "@pgxsinkit/pgwasm/live";
 import type { CreateOpfsPgwasmOptions, OpfsPgwasm } from "@pgxsinkit/pgwasm/opfs";
 
 import { type BootReport, type BootReportBuilder, createBootReportBuilder } from "./boot-report";
-import { startCircuitsSync, type CircuitsGroupSyncResult } from "./circuits/group-sync";
+import { type CircuitsGroupSyncResult, startCircuitsSync } from "./circuits/group-sync";
 import { type ConvergenceDriver, type ConvergenceTrigger, createConvergenceDriver } from "./convergence";
 import { syncDebug, timeAsync } from "./debug";
 import { describeErrorChain } from "./error-chain";
@@ -69,8 +69,8 @@ import {
 import { createLifecycleSlot } from "./lifecycle-slot";
 import { wrapLiveQueryForMaterialization } from "./live-rows-sql";
 import {
-  type LocalStoreVersionEvent,
   clearLazyGroupActivation,
+  type LocalStoreVersionEvent,
   readActivatedLazyGroups,
   readStoredLocalSchemaFingerprint,
   reconcileLocalStoreVersion,
@@ -101,9 +101,9 @@ import {
 } from "./schema";
 import {
   resolveDeniedBootAuthority,
-  type ResolveStoreBootOptions,
-  resolveStoreBoot,
   type ResolvedStorageBackend,
+  resolveStoreBoot,
+  type ResolveStoreBootOptions,
   type StoreBootResolution,
 } from "./store-boot";
 import { assertStoreBuild, isStoreBuildRefusal } from "./store-build";
@@ -123,8 +123,8 @@ import {
   readTestStoreMarker,
   resolveStoreDataDir,
   RestoreTargetExistsError,
-  storeTargetExists,
   type StorePathInput,
+  storeTargetExists,
 } from "./store-path";
 import { DEFAULT_METADATA_SCHEMA } from "./sync/metadata-tables";
 import { deleteSubscriptionState, migrateSubscriptionMetadataTables } from "./sync/subscription-state";

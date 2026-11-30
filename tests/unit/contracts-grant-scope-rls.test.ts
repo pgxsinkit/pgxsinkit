@@ -1,18 +1,18 @@
 import { describe, expect, it } from "bun:test";
 
 import type { SQL } from "drizzle-orm";
-import { PgDialect, pgRole, pgTable, uuid, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, PgDialect, pgRole, pgTable, uuid } from "drizzle-orm/pg-core";
 
 import {
   buildGrantScopeAccessShapePredicate,
   buildGrantScopeShapePredicate,
   buildSupabaseGrantScopeNativePolicies,
   DENY_ALL_PREDICATE,
+  type GrantScopeAccessOptions,
   isClaimsDependentRowFilter,
+  type JwtClaims,
   resolveGrantScopeAccess,
   resolveGrantScopeIds,
-  type GrantScopeAccessOptions,
-  type JwtClaims,
 } from "@pgxsinkit/contracts";
 
 type NativePolicy = {

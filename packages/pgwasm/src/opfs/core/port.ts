@@ -1,11 +1,11 @@
 import { CorruptStoreError, StoreLimitError } from "./errors";
 import {
   ARENA_HEADER_BYTES,
-  MAX_TOTAL_EXTENTS,
   checkedAdd,
   checkedMultiply,
   checkedSafeNumber,
   checkedU64,
+  MAX_TOTAL_EXTENTS,
   validateExtentSize,
 } from "./limits";
 import type { MetadataFile } from "./state-machine";

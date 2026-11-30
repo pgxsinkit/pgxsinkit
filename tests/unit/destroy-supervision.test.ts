@@ -551,6 +551,8 @@ describe("attached destroy() — peer refusal FIRST, then detach + destruction (
 
   it("composed SW-direct destroy releases the host before backend deletion can succeed", async () => {
     const order: string[] = [];
+    const scopeClosed = Promise.withResolvers<void>();
+    const detached = Promise.withResolvers<void>();
     let handlesOpen = true;
     const scope: {
       SharedWorkerGlobalScope: unknown;
@@ -558,7 +560,10 @@ describe("attached destroy() — peer refusal FIRST, then detach + destruction (
       close: () => void;
     } = {
       SharedWorkerGlobalScope: class {},
-      close: () => order.push("scope.close"),
+      close: () => {
+        order.push("scope.close");
+        scopeClosed.resolve();
+      },
     };
     const connect = (port: BridgePort) => {
       const reply: BridgePort = {
@@ -602,6 +607,7 @@ describe("attached destroy() — peer refusal FIRST, then detach + destruction (
           }
         } else if (event.data.type === "detach") {
           order.push("detach");
+          detached.resolve();
         }
       });
       port.start?.();
@@ -647,11 +653,11 @@ describe("attached destroy() — peer refusal FIRST, then detach + destruction (
     await client.ready;
 
     await client.destroy();
-    await settle(1);
+    await Promise.all([scopeClosed.promise, detached.promise]);
     expect(order.filter((step) => step === "deleteBackendStore")).toHaveLength(1);
     expect(order.indexOf("host.close")).toBeLessThan(order.indexOf("deleteBackendStore"));
-    expect(order).toContain("detach");
-    expect(order.at(-1)).toBe("scope.close");
+    expect(order.indexOf("host.close")).toBeLessThan(order.indexOf("detach"));
+    expect(order.indexOf("host.close")).toBeLessThan(order.indexOf("scope.close"));
   });
 
   it("SW-direct destroy propagates host-close failure without detaching or deleting", async () => {

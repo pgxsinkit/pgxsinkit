@@ -1,16 +1,16 @@
 import { FsError, StoreLimitError } from "./errors";
 import {
+  checkedAdd,
+  checkedU64,
   MAX_EXTENTS_PER_INODE,
-  MAX_INODES,
   MAX_FRAME_PAYLOAD_BYTES,
+  MAX_INODES,
   MAX_METADATA_BASE_WRITER_BYTES,
   MAX_PATH_BYTES,
   MAX_PATH_DEPTH,
   MAX_SYMLINK_HOPS,
   MAX_TOTAL_EXTENTS,
   MAX_U64,
-  checkedAdd,
-  checkedU64,
   validateExtentSize,
 } from "./limits";
 import { encodedUtf8Length, parsePath, validatePathComponent, validateSymlinkTarget } from "./path";

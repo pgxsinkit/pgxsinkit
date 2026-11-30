@@ -7,7 +7,7 @@ import { keymap } from "@codemirror/view";
 import { githubDark, githubDarkInit, githubLight, githubLightInit } from "@uiw/codemirror-theme-github";
 import type { CreateThemeOptions } from "@uiw/codemirror-themes";
 import CodeMirror, { type Extension, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ReplResponseView } from "./repl-response";
 import { getSchema, runQuery } from "./run-query";

@@ -11,10 +11,10 @@ import {
 import { createSyncServer } from "@pgxsinkit/server";
 import {
   createServerDb,
+  type NativeSyncStack,
   readIntegrationEnv,
   startNativeSyncStack,
   waitFor,
-  type NativeSyncStack,
 } from "@pgxsinkit/test-utils";
 
 import { startCircuitsSync } from "../../packages/client/src/circuits/group-sync";

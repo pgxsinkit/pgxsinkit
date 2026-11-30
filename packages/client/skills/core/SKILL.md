@@ -177,11 +177,6 @@ still should not be written before the session exists (gate the write on auth, s
 `updateBlind` is the deliberate exception: it has no overlay, does not activate its group, and retires on
 the authoritative ack without an echo.
 
-**Lint the split.** `@pgxsinkit/client` ships an oxlint rule via its `./oxlint` subpath export. Enable it
-in the consuming repo's `.oxlintrc.jsonc` — `"jsPlugins": ["@pgxsinkit/client/oxlint"]` +
-`"pgxsinkit/guarded-query-purity": "error"` — to catch a raw ``sql`…` `` fragment on the pure path and a
-redundant `use` (autofixable), the two things the types can't. (oxlint `jsPlugins` is alpha.)
-
 **The non-obvious rule — which relation to select FROM:**
 
 - A **readonly** entry syncs only its **base table**. Read it from the entry's **`.table`**

@@ -33,11 +33,11 @@ import type {
   Transaction,
 } from "../interface";
 import {
-  DataRowMessage,
+  type BackendMessage,
   DatabaseError,
+  DataRowMessage,
   NoticeMessage,
   NotificationResponseMessage,
-  type BackendMessage,
 } from "../protocol/wire/messages";
 import { Parser as WireParser } from "../protocol/wire/parser";
 import { serialize } from "../protocol/wire/serializer";
@@ -45,11 +45,11 @@ import { query as queryTemplate } from "../templating";
 import {
   arrayParser,
   arraySerializer,
+  type Parser,
   parsers as defaultParsers,
+  type Serializer,
   serializers as defaultSerializers,
   toText,
-  type Parser,
-  type Serializer,
 } from "../types";
 import { writeDataDirArchive } from "./data-dir-archive";
 import {

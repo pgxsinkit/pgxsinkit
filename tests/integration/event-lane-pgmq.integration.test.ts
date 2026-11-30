@@ -5,11 +5,11 @@ import { uuid, varchar } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import {
+  batchEventAckSchema,
   batchEventPaths,
   defineEventStream,
   defineSyncRegistry,
   defineSyncTable,
-  batchEventAckSchema,
 } from "@pgxsinkit/contracts";
 import { createPgmqEventQueue, createSyncServer, renderEventLaneMigration } from "@pgxsinkit/server";
 import { createServerDb, readIntegrationEnv } from "@pgxsinkit/test-utils";

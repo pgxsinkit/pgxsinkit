@@ -20,7 +20,7 @@ import type { MutationDiagnostics } from "@pgxsinkit/contracts";
 import { createPgwasm, type Pgwasm } from "@pgxsinkit/pgwasm";
 import { cBuild } from "@pgxsinkit/pgwasm-c";
 
-import { compactTimestamp, type DiagnosticDumpReport, deriveStoreId, nowMs, performDatadirDump } from "./export-store";
+import { compactTimestamp, deriveStoreId, type DiagnosticDumpReport, nowMs, performDatadirDump } from "./export-store";
 import type { PgwasmClient } from "./index";
 import { resolveStoreDataDir } from "./store-path";
 

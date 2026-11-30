@@ -3,13 +3,13 @@
 
 import type { QueryOptions, Results, Row } from "../interface";
 import {
+  type BackendMessage,
   CommandCompleteMessage,
   DataRowMessage,
   ParameterDescriptionMessage,
   RowDescriptionMessage,
-  type BackendMessage,
 } from "../protocol/wire/messages";
-import { parseType, type Parser } from "../types";
+import { type Parser, parseType } from "../types";
 
 /**
  * Turn the backend messages of a simple or extended query into result sets, one per statement

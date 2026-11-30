@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
 
-import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
+import { type BrowserContext, expect, type Page, test as base } from "@playwright/test";
 
 interface HarnessResponse {
   readonly ok: boolean;

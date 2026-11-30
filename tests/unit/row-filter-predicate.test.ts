@@ -3,11 +3,11 @@ import { describe, expect, it } from "bun:test";
 import { pgTable, uuid } from "drizzle-orm/pg-core";
 
 import {
-  DENY_ALL_PREDICATE,
   defineSyncTable,
+  DENY_ALL_PREDICATE,
   isClaimsDependentRowFilter,
-  p,
   type JwtClaims,
+  p,
   type RowFilterSpec,
 } from "@pgxsinkit/contracts";
 

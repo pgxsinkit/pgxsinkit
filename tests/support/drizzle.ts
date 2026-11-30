@@ -6,7 +6,7 @@ import type { Pgwasm } from "@pgxsinkit/pgwasm";
 import { drizzle, type PgwasmDatabase } from "@pgxsinkit/pgwasm/drizzle";
 import { renderPgxsinkitUtilitiesMigration } from "@pgxsinkit/server";
 
-import { scalarJsonColumnNames, type ApplyTarget } from "../../packages/client/src/local-tables";
+import { type ApplyTarget, scalarJsonColumnNames } from "../../packages/client/src/local-tables";
 
 // One drizzle handle per pgwasm instance, so every converted call site in a file shares a builder
 // without re-wrapping. Wrapping is cheap, but a single identity also keeps `.toSQL()`-rendered

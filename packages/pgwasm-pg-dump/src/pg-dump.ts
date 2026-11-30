@@ -3,13 +3,13 @@
 
 import type { Pgwasm } from "@pgxsinkit/pgwasm";
 import { PgwasmClosedError, PgwasmFailedError } from "@pgxsinkit/pgwasm";
-import { protocol, type PgwasmProtocol } from "@pgxsinkit/pgwasm/protocol";
+import { type PgwasmProtocol, protocol } from "@pgxsinkit/pgwasm/protocol";
 
 import { createPgDumpModule, pgDumpWasm } from "./artefacts";
 import { PgDumpError, PgDumpSessionError, PgDumpUnsupportedBuildError } from "./errors";
 import { ByteQueue, FrontendFramer } from "./framing";
 import { dumpFile } from "./output";
-import { readSession, restoreSession, transactionStatus, type SessionState } from "./session";
+import { readSession, restoreSession, type SessionState, transactionStatus } from "./session";
 import { compileModule } from "./wasm";
 
 export interface PgDumpOptions {

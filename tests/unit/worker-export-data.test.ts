@@ -15,8 +15,8 @@ import { live } from "@pgxsinkit/pgwasm/live";
 
 import {
   attachSyncClient,
-  type PgwasmClient,
   defineSyncWorker,
+  type PgwasmClient,
   type SyncWorkerHost,
 } from "../../packages/client/src/index";
 import { testStoreAcknowledgment } from "../../packages/client/src/testing";

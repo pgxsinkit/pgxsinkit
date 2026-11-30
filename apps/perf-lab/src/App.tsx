@@ -6,30 +6,30 @@ import type { MutationBatchItem, MutationDetail, MutationDiagnostics } from "@pg
 import { getSyncRegistrySchema, quoteIdentifier, quoteSqlLiteral, type SyncTableEntry } from "@pgxsinkit/contracts";
 import { Repl } from "@pgxsinkit/pgwasm-repl";
 import {
-  buildSyntheticRegistrySchemaName,
   buildSyntheticCreatePayload,
   buildSyntheticRegistry,
+  buildSyntheticRegistrySchemaName,
   buildSyntheticUpdatePatch,
   countSyntheticWorkloadRows,
-  demoAuthTokenByIdentity,
   defaultSyntheticPerfLabScenario,
+  type DemoAuthIdentity,
+  demoAuthTokenByIdentity,
   findSyntheticPerfLabScenarioDefinition,
   pickSyntheticWorkloadTarget,
-  syntheticPerfLabPresets,
-  type DemoAuthIdentity,
   type SyntheticPerfLabPreset,
+  syntheticPerfLabPresets,
   type SyntheticPerfLabScenario,
   type SyntheticRegistryBundle,
   type SyntheticRegistryOptions,
 } from "@pgxsinkit/schema";
 
 import {
-  PERF_STORE_PATH,
   getPerfLabConnectionDefaults,
   loadPerfClient,
+  PERF_STORE_PATH,
   type PerfLabClient,
-  type PerfLabDb,
   type PerfLabConnectionMode,
+  type PerfLabDb,
 } from "./pgwasm";
 import { createReplProxy } from "./repl-proxy";
 

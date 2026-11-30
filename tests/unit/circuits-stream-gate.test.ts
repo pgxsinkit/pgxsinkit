@@ -11,11 +11,11 @@ import {
 import {
   authorizeStreamRead,
   createStreamGate,
+  type EntitlementSet,
   importStreamTokenKey,
   mintStreamToken,
   readStreamToken,
   verifyStreamToken,
-  type EntitlementSet,
 } from "@pgxsinkit/server";
 
 // The edge gate (ADR-0055 decisions 6-8): verify the capability, check live entitlement for the

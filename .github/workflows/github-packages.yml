@@ -34,6 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
       - run: bun install
       - run: bun run validate:full
       # The ADR-0032 S3 browser lane (part of test:integration) drives a real Chromium against the board's

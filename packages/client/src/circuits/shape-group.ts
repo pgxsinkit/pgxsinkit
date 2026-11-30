@@ -1,6 +1,6 @@
 import type { StreamEnvelope } from "@pgxsinkit/contracts";
 
-import { readShapeStream, STREAM_START, type ShapeStreamSubscription, type StreamSourceOptions } from "./stream-source";
+import { readShapeStream, type ShapeStreamSubscription, STREAM_START, type StreamSourceOptions } from "./stream-source";
 
 /** One shape a group follows: where to read it, and where to resume. */
 export interface GroupShapeSpec {

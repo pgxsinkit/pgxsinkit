@@ -9,7 +9,7 @@ import {
   workspacesTable,
 } from "@pgxsinkit/schema";
 import { createSyncServer } from "@pgxsinkit/server";
-import { createServerDb, readIntegrationEnv, startNativeSyncStack, type NativeSyncStack } from "@pgxsinkit/test-utils";
+import { createServerDb, type NativeSyncStack, readIntegrationEnv, startNativeSyncStack } from "@pgxsinkit/test-utils";
 
 import { startCircuitsSync } from "../../packages/client/src/circuits/group-sync";
 import { generateLocalSchemaSql } from "../../packages/client/src/schema";

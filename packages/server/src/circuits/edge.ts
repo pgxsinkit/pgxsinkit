@@ -3,7 +3,7 @@ import { getTableConfig } from "drizzle-orm/pg-core";
 import type { PredicateValue, RowTransform, RowTransformContext, SyncTableRegistry } from "@pgxsinkit/contracts";
 
 import { resolveEntryByShapeKey } from "./compile";
-import { findGrant, verifyStreamToken, type StreamGrant } from "./stream-token";
+import { findGrant, type StreamGrant, verifyStreamToken } from "./stream-token";
 
 /**
  * The live entitlement set the edge checks a shared-tier read against (ADR-0055 decision 7).

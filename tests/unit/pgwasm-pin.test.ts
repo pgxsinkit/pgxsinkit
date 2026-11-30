@@ -12,13 +12,13 @@ import {
 } from "../../packages/pgwasm-pg-dump/src/artefact-pins";
 import { sha256 } from "../../scripts/pgwasm-artefacts";
 import {
-  PINNED_ASSETS,
+  type CheckedRelease,
   checkRelease,
   parsePinArguments,
   parseSha256Sums,
+  PINNED_ASSETS,
   pinRelease,
   renderPins,
-  type CheckedRelease,
 } from "../../scripts/pgwasm-pin";
 import { rejectionOf } from "./support/rejection";
 

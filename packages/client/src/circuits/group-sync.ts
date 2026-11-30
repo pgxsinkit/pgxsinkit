@@ -1,30 +1,30 @@
-import { and, eq, getTableName, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, getTableName, isNull, type SQL, sql } from "drizzle-orm";
 
 import type { PredicateValue, SyncTableEntry, SyncTableRegistry } from "@pgxsinkit/contracts";
 import type { Pgwasm } from "@pgxsinkit/pgwasm";
 
 import type { BootStampCollector, GroupBootStamp } from "../boot-report";
-import { resolveApplyTarget, type ApplyTarget } from "../local-tables";
+import { type ApplyTarget, resolveApplyTarget } from "../local-tables";
 import { drizzleOverPg } from "../sync/drizzle-executor";
 import {
   deleteSubscriptionState,
   getSubscriptionState,
-  updateSubscriptionState,
   type ShapeSubscriptionState,
+  updateSubscriptionState,
 } from "../sync/subscription-state";
 import {
   ControlPlaneError,
-  openSubscriptionSession,
+  createBarrierReader,
   type GrantedStream,
+  openSubscriptionSession,
   type RefusedStream,
   type SubscriptionSession,
 } from "./subscription-client";
-import { createBarrierReader } from "./subscription-client";
 import {
-  syncCircuitsShapes,
   type CircuitsShapeSpec,
   type CircuitsSyncHandle,
   type ConvergenceBarrier,
+  syncCircuitsShapes,
 } from "./sync-engine";
 
 /**

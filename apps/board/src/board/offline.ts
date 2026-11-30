@@ -1,4 +1,4 @@
-import { createBrowserConvergenceTrigger, type ConvergenceTrigger } from "@pgxsinkit/client";
+import { type ConvergenceTrigger, createBrowserConvergenceTrigger } from "@pgxsinkit/client";
 
 export interface OfflineControl {
   /** The {@link ConvergenceTrigger} to hand the sync client as `autoSync`. */

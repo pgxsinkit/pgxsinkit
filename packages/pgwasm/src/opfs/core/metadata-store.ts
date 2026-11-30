@@ -1,7 +1,5 @@
 import {
   ACTIVATION_SLOT_BYTES,
-  METADATA_HEADER_BYTES,
-  TXN_FRAME_HEADER_BYTES,
   decodeArenaHeader,
   decodeMetadataBase,
   decodeTxnFrame,
@@ -10,9 +8,11 @@ import {
   encodeMetadataBase,
   inspectMetadataBaseHeader,
   inspectTxnFrameHeader,
+  METADATA_HEADER_BYTES,
   metadataBaseDigest,
   selectActivationPair,
   tryDecodeActivationSlot,
+  TXN_FRAME_HEADER_BYTES,
 } from "./codec";
 import type { ActivationRecord } from "./codec";
 import {
@@ -25,18 +25,18 @@ import {
 } from "./errors";
 import {
   ARENA_HEADER_BYTES,
+  checkedAdd,
+  checkedMultiply,
+  checkedSafeNumber,
   DEFAULT_EXTENT_BYTES,
   MAX_ACTIVE_LOG_BYTES,
   MAX_ACTIVE_LOG_FRAMES,
   MAX_EXTENT_BYTES,
   MAX_METADATA_BASE_READER_BYTES,
   MIN_EXTENT_BYTES,
-  checkedAdd,
-  checkedMultiply,
-  checkedSafeNumber,
   validateExtentSize,
 } from "./limits";
-import { OWNED_FILE_NAMES, metadataFileName, readExact, truncateChecked, writeExact } from "./port";
+import { metadataFileName, OWNED_FILE_NAMES, readExact, truncateChecked, writeExact } from "./port";
 import type { OwnedFileName, RepackedFileHandle, RepackedPort, RepackedPortEntry } from "./port";
 import { applyTxn, createInitialState, otherMetadataFile, validateState } from "./state-machine";
 import type { MetadataFile, VfsState } from "./state-machine";

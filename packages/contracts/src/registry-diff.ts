@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { EventStreamEntry } from "./event-stream";
-import { canonicalizeRegistry, fingerprintRegistry, hashString, type CanonicalTable } from "./fingerprint";
+import { canonicalizeRegistry, type CanonicalTable, fingerprintRegistry, hashString } from "./fingerprint";
 import { getSyncRegistryStreams, type SyncTableEntry, type SyncTableRegistry } from "./registry";
 
 /**

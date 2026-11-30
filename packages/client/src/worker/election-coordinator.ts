@@ -32,9 +32,9 @@
 
 import { storeIdentityComponent } from "../store-path";
 import {
-  engineIdentityEquals,
   type EngineControlMessage,
   type EngineIdentity,
+  engineIdentityEquals,
   readControlEnvelope as readEnvelope,
   wrapControlEnvelope as envelope,
 } from "./engine-control";

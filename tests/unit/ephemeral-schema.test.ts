@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { count as countRows, eq, inArray } from "drizzle-orm";
-import { bigint, getTableConfig, pgSchema, uuid, varchar, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, bigint, getTableConfig, pgSchema, uuid, varchar } from "drizzle-orm/pg-core";
 
 import { getOverlayTable } from "@pgxsinkit/client";
 import { attachSyncRegistrySchema, defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";

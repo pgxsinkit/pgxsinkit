@@ -2,6 +2,7 @@ import { crc32, crc32WithZeroedRange } from "./checksum";
 import { CorruptStoreError, ExtentSizeMismatchError, StoreLimitError, StoreRecreationRequiredError } from "./errors";
 import {
   ARENA_HEADER_BYTES,
+  checkedU64,
   FORMAT_VERSION,
   LIMITS_PROFILE_VERSION,
   MAX_COMPONENT_BYTES,
@@ -12,11 +13,10 @@ import {
   MAX_METADATA_BASE_WRITER_BYTES,
   MAX_PATH_BYTES,
   MAX_TOTAL_EXTENTS,
-  checkedU64,
   validateExtentSize,
 } from "./limits";
 import { validatePathComponent, validateSymlinkTarget } from "./path";
-import { IndexedExtentSet, estimateTxnPayloadBytes, validateState } from "./state-machine";
+import { estimateTxnPayloadBytes, IndexedExtentSet, validateState } from "./state-machine";
 import type {
   DirectoryInode,
   ExtentRun,

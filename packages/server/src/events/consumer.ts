@@ -1,15 +1,15 @@
 import {
-  getSyncRegistryStreams,
   type EventQueueMessage,
+  getSyncRegistryStreams,
   type StampedEvent,
   type SyncTableRegistry,
 } from "@pgxsinkit/contracts";
 
 import {
-  MalformedEventQueueMessageError,
   type DeliveredEventMessage,
   type EventQueue,
   type EventQueueReceipt,
+  MalformedEventQueueMessageError,
 } from "./queue";
 
 /**

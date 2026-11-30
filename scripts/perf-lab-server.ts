@@ -8,10 +8,10 @@ import { cors } from "hono/cors";
 import { z } from "zod";
 
 import {
-  batchMutationRequestSchema,
-  quoteIdentifier as quoteIdent,
   type BatchMutationRequest,
+  batchMutationRequestSchema,
   type MutationAck,
+  quoteIdentifier as quoteIdent,
   type SyncTableEntry,
   type SyncTableRegistry,
 } from "@pgxsinkit/contracts";
@@ -24,9 +24,9 @@ import {
   buildSyntheticTruncateSql,
   countSyntheticWorkloadRows,
   defaultSyntheticPerfLabScenario,
+  type DemoJwtClaims,
   findSyntheticPerfLabScenarioDefinition,
   syntheticPerfLabScenarioDefinitions,
-  type DemoJwtClaims,
 } from "@pgxsinkit/schema";
 
 import { parseDemoAuthClaimsFromRequest } from "../apps/write-api/src/demo-auth";

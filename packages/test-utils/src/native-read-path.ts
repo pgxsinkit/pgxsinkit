@@ -1,10 +1,10 @@
 import type { SyncTableRegistry } from "@pgxsinkit/contracts";
 import {
+  type CircuitsEngineClient,
   createCircuitsEngineClient,
   createStreamGate,
-  importStreamTokenKey,
-  type CircuitsEngineClient,
   type EntitlementSet,
+  importStreamTokenKey,
 } from "@pgxsinkit/server";
 
 import type { IntegrationEnv } from "./env";

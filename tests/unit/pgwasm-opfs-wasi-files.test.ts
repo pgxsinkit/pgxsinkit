@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { RepackedSyncClient } from "../../packages/pgwasm/src/opfs/broker/client";
 import {
+  createWasiPreview1Fs,
   FDFLAGS_APPEND,
   OFLAGS_CREAT,
   OFLAGS_DIRECTORY,
@@ -14,7 +15,6 @@ import {
   WHENCE_CUR,
   WHENCE_END,
   WHENCE_SET,
-  createWasiPreview1Fs,
 } from "../../packages/pgwasm/src/opfs/wasi/preview1";
 import type { WasiPreview1Fs } from "../../packages/pgwasm/src/opfs/wasi/preview1";
 import { startBrokerWorker } from "./support/pgwasm-opfs/broker-harness";

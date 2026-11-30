@@ -11,7 +11,7 @@
  */
 
 import { PgwasmClosedError, PgwasmFailedError } from "@pgxsinkit/pgwasm";
-import { messages, serialize, type BackendMessage, type PgwasmProtocol } from "@pgxsinkit/pgwasm/protocol";
+import { type BackendMessage, messages, type PgwasmProtocol, serialize } from "@pgxsinkit/pgwasm/protocol";
 
 import { PgDumpSessionError } from "./errors";
 

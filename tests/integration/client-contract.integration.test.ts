@@ -13,14 +13,14 @@ import {
   type MutationDetail,
 } from "@pgxsinkit/client";
 import type { Pgwasm } from "@pgxsinkit/pgwasm";
-import { projectsSyncRegistry, projectsTable, type CreateProjectInput } from "@pgxsinkit/schema";
+import { type CreateProjectInput, projectsSyncRegistry, projectsTable } from "@pgxsinkit/schema";
 import { createSyncServer } from "@pgxsinkit/server";
 import {
   createServerDb,
+  type NativeSyncStack,
   readIntegrationEnv,
   startNativeSyncStack,
   waitFor,
-  type NativeSyncStack,
 } from "@pgxsinkit/test-utils";
 
 import { installPlpgsqlBatchFunction } from "../../packages/server/src/mutations/plpgsql-apply";

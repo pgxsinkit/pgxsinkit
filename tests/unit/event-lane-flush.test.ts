@@ -4,14 +4,14 @@ import { bigint, boolean, uuid, varchar } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
 import {
+  type BatchEventRequest,
   defineEventStream,
   defineSyncRegistry,
   defineSyncTable,
+  type EventAckStatus,
   MAX_EVENT_PAYLOAD_BYTES,
   MAX_EVENT_REQUEST_BYTES,
   MAX_EVENTS_PER_BATCH,
-  type BatchEventRequest,
-  type EventAckStatus,
 } from "@pgxsinkit/contracts";
 
 import {
@@ -19,11 +19,11 @@ import {
   computeEventBackoffMs,
   createEventFlushDriver,
   createEventLaneRuntime,
-  parseRetryAfterMs,
   type EventLaneOptions,
   type EventLaneReport,
   type EventLaneRuntime,
   type OutboxStatus,
+  parseRetryAfterMs,
 } from "../../packages/client/src/event-lane";
 import { generateLocalSchemaSql } from "../../packages/client/src/schema";
 import { closeOpenTestPgwasms, createSchemaTestPgwasm } from "../support/pgwasm-store";

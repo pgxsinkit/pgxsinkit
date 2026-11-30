@@ -1,4 +1,4 @@
-import { getColumnTable, getTableName, type AnyColumn } from "drizzle-orm";
+import { type AnyColumn, getColumnTable, getTableName } from "drizzle-orm";
 
 /**
  * The **native predicate AST** — the wire form a shape's `where` takes on the Circuits-native read

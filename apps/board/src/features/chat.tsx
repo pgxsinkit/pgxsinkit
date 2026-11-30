@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useBoardSyncStatus } from "../board/board-client-provider";
 import { useMessageActions } from "../chat/use-message-actions";
 import { CONNECTION_NEEDED_CHAT, isBackendUnreachable } from "../connection-needed";
-import { type ChannelRow, useChannelMessages, useChannels, useProfileMap, type ProfileRow } from "../data";
+import { type ChannelRow, type ProfileRow, useChannelMessages, useChannels, useProfileMap } from "../data";
 
 function initials(name: string): string {
   return name

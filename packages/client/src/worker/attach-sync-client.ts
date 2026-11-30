@@ -32,13 +32,13 @@ import type { DiagnosticExportOptions, DiagnosticExportResult } from "../export-
 import type { StoreExportOptions, StoreExportResult } from "../export-store";
 import {
   buildRegistryReadHandles,
-  type PgwasmClient,
   ClientDisposedError,
   createMutationsApi,
   type LiveQueryDiagnostics,
   type LiveRowsSubscription,
   type MutationBatchItem,
   type MutationDetail,
+  type PgwasmClient,
   type SubscribeLiveRowsInput,
   type SyncClient,
   type SyncTransaction,
@@ -54,8 +54,7 @@ import {
   writeOpfsDeletionPending,
   writeStoreMetaRecord,
 } from "../store-meta";
-import { storeIndexedDbDatabaseName } from "../store-path";
-import { readTestStoreMarker } from "../store-path";
+import { readTestStoreMarker, storeIndexedDbDatabaseName } from "../store-path";
 import {
   CONTROL_PORT_DELIVERY_KEY,
   DECLARATION_KEY,
@@ -63,9 +62,9 @@ import {
   type DeclarationRefusedWire,
   DESTROY_QUERY_KEY,
   DESTROY_VERDICT_KEY,
+  PLACEMENT_QUERY_KEY,
   PLACEMENT_RESULT_KEY,
   type PlacementQueryResult,
-  PLACEMENT_QUERY_KEY,
 } from "./define-sync-worker";
 import {
   type CoordinatorDeps,
@@ -75,12 +74,12 @@ import {
 } from "./election-coordinator";
 import {
   type EngineControlMessage,
-  engineIdentityEquals,
   type EngineIdentity,
+  engineIdentityEquals,
   EngineRelocatedError,
   engineRelocatedFromWire,
-  executionLimitMismatchFromWire,
   type ExecutionLimitConfig,
+  executionLimitMismatchFromWire,
   isStaleIdentity,
   provisionStalledFromWire,
   readControlEnvelope,
@@ -92,13 +91,13 @@ import {
   type AttachPayload,
   type AuthTokenSnapshot,
   type BridgeCodec,
+  type BridgeErrorWire,
   type BridgeEvent,
   type BridgePort,
   type BridgeTransferable,
   type ExportArtefactWire,
   type GuardedQueryWireArgs,
   identityCodec,
-  type BridgeErrorWire,
   isBridgeEnvelope,
   type LiveDiffPayload,
   type LiveHydratedPayload,

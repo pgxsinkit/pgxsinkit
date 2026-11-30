@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import {
   boardFrontendCloudEnv,
+  boardSupabaseCliEnv,
   boardSupabaseFunctionsArgs,
   boardSupabaseProject,
-  boardSupabaseCliEnv,
   boardSupabaseSecretsArgs,
 } from "./board-cloud-deploy";
 

@@ -28,9 +28,9 @@ import {
 import type { CoordinatorDeps } from "../../packages/client/src/worker/election-coordinator";
 import {
   type EngineControlMessage,
+  type EngineIdentity,
   EngineRelocatedError,
   engineRelocatedToWire,
-  type EngineIdentity,
 } from "../../packages/client/src/worker/engine-control";
 import { ENGINE_CONTROL_ENVELOPE_KEY as KEY } from "../../packages/client/src/worker/engine-router";
 import type { BridgePort } from "../../packages/client/src/worker/protocol";

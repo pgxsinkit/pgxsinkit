@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { chromium, firefox, type Browser, type BrowserType } from "@playwright/test";
+import { type Browser, type BrowserType, chromium, firefox } from "@playwright/test";
 
 import { BATTERIES, type BatteryResult, type BatteryStep, type BenchResults } from "../src/bench/protocol";
 

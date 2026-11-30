@@ -4,9 +4,9 @@ import { boolean, text, uuid } from "drizzle-orm/pg-core";
 
 import { startCircuitsSync } from "@pgxsinkit/client";
 import {
-  DENY_ALL_PREDICATE,
   defineSyncRegistry,
   defineSyncTable,
+  DENY_ALL_PREDICATE,
   p,
   type StreamEnvelope,
   type SyncTableRegistry,
@@ -14,16 +14,16 @@ import {
 import type { Pgwasm } from "@pgxsinkit/pgwasm";
 import {
   barrierPath,
+  type CircuitsEngineClient,
   createBarrierHandler,
   createRefreshHandler,
   createReleaseHandler,
   createSubscribeHandler,
+  type EntitlementSet,
   importStreamTokenKey,
   refreshPath,
   releasePath,
   subscribePath,
-  type CircuitsEngineClient,
-  type EntitlementSet,
 } from "@pgxsinkit/server";
 
 import { migrateSubscriptionMetadataTables } from "../../packages/client/src/sync/subscription-state";

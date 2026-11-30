@@ -1,4 +1,4 @@
-import { syncDebug, storeIndexedDbDatabaseName, type PgwasmClient } from "@pgxsinkit/client";
+import { type PgwasmClient, storeIndexedDbDatabaseName, syncDebug } from "@pgxsinkit/client";
 
 // Spare-store binding (board cold-boot optimisation B). The store's `initdb` + IDBFS open costs ~1.9s even
 // once the WASM is pre-warmed (optimisation A, see ./pgwasm-warm), and it otherwise can't start until

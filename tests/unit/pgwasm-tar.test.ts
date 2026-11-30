@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { gunzip, gunzipIfCompressed, gzip, isGzip } from "../../packages/pgwasm/src/tar/gzip";
-import { readTar, TarFormatError, writeTar, type TarEntry } from "../../packages/pgwasm/src/tar/tar";
+import { readTar, type TarEntry, TarFormatError, writeTar } from "../../packages/pgwasm/src/tar/tar";
 
 const encoder = new TextEncoder();
 

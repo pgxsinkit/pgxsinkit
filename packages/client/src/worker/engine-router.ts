@@ -34,13 +34,13 @@
 // `ch`/`v` and is ignored by the bridge router. Step 7's attach client speaks this SAME envelope.
 
 import {
+  type EngineControlMessage,
+  type EngineIdentity,
   engineIdentityEquals,
+  type ExecutionLimitConfig,
   mintEngineIdentity,
   readControlEnvelope,
   shouldApplyControlMessage,
-  type EngineControlMessage,
-  type EngineIdentity,
-  type ExecutionLimitConfig,
   wrapControlEnvelope as envelope,
 } from "./engine-control";
 

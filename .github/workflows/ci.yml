@@ -12,9 +12,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      # No `bun-version`: setup-bun defaults to the version in package.json's `packageManager`, which
-      # is the repo's single Bun pin (mise.toml pins the same version for local work).
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
       - run: bun install
       - run: bun run validate:full
       # ADR-0018: fail the build if a committed sync-function migration no longer matches the

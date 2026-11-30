@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { asc, count, eq, sql } from "drizzle-orm";
-import { bigint, integer, json, jsonb, uuid, varchar, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, bigint, integer, json, jsonb, uuid, varchar } from "drizzle-orm/pg-core";
 
 import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
 import { demoSyncRegistry } from "@pgxsinkit/schema";

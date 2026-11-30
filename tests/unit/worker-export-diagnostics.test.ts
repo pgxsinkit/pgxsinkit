@@ -14,8 +14,8 @@ import { live } from "@pgxsinkit/pgwasm/live";
 
 import {
   attachSyncClient,
-  type PgwasmClient,
   defineSyncWorker,
+  type PgwasmClient,
   type SyncWorkerHost,
 } from "../../packages/client/src/index";
 import { DEFAULT_METADATA_SCHEMA } from "../../packages/client/src/sync/metadata-tables";

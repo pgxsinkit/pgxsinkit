@@ -5,7 +5,7 @@
  * anything else runs them inside `runExclusiveSession`, which holds those locks.
  */
 
-import { protocolAccessOf, type PgwasmProtocol } from "../core/internals";
+import { type PgwasmProtocol, protocolAccessOf } from "../core/internals";
 import type { Pgwasm } from "../interface";
 
 export type {

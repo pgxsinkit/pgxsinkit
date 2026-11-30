@@ -18,11 +18,11 @@ import { live } from "@pgxsinkit/pgwasm/live";
 
 import {
   attachSyncClient,
-  type PgwasmClient,
   createPgwasmClient,
   createSyncClient,
   defineSyncWorker,
   getReadModelView,
+  type PgwasmClient,
 } from "../../packages/client/src/index";
 import { memoryStoreForTests, testStoreAcknowledgment } from "../../packages/client/src/testing";
 

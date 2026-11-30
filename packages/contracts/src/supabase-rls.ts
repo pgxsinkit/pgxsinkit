@@ -1,5 +1,5 @@
-import { and, eq, getTableName, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
-import { PgDialect, pgPolicy, type AnyPgTable, type PgRole } from "drizzle-orm/pg-core";
+import { and, type AnyColumn, eq, getTableName, or, type SQL, sql } from "drizzle-orm";
+import { type AnyPgTable, PgDialect, pgPolicy, type PgRole } from "drizzle-orm/pg-core";
 
 import { buildOwnershipShapePredicate, DENY_ALL_PREDICATE, type JwtClaims } from "./config";
 import { p, type Predicate } from "./predicate";

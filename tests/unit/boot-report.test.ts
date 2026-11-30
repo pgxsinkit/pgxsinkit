@@ -14,13 +14,13 @@ import { integer, text } from "drizzle-orm/pg-core";
 import { defineSyncRegistry, defineSyncTable, type StreamEnvelope } from "@pgxsinkit/contracts";
 import {
   barrierPath,
+  type CircuitsEngineClient,
   createBarrierHandler,
   createReleaseHandler,
   createSubscribeHandler,
   importStreamTokenKey,
   releasePath,
   subscribePath,
-  type CircuitsEngineClient,
 } from "@pgxsinkit/server";
 
 import { createBootReportBuilder } from "../../packages/client/src/boot-report";

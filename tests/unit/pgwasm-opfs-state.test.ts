@@ -5,6 +5,7 @@ import { MAX_COMPONENT_BYTES, MAX_U64 } from "../../packages/pgwasm/src/opfs/cor
 import { parsePath } from "../../packages/pgwasm/src/opfs/core/path";
 import {
   applyTxn,
+  canonicalStateView,
   createInitialState,
   estimateMetadataBasePayloadBytes,
   getInodeAtPath,
@@ -19,15 +20,13 @@ import {
   planRmdir,
   planUnlink,
   planUtimes,
-  prepareTxnProjection,
   preflightTxn,
+  prepareTxnProjection,
   projectRepack,
   projectRepackForActivation,
-  canonicalStateView,
   validateState,
 } from "../../packages/pgwasm/src/opfs/core/state-machine";
-import type { TxnRecord } from "../../packages/pgwasm/src/opfs/core/state-machine";
-import type { VfsState } from "../../packages/pgwasm/src/opfs/core/state-machine";
+import type { TxnRecord, VfsState } from "../../packages/pgwasm/src/opfs/core/state-machine";
 import { ReferenceFs } from "./support/pgwasm-opfs/reference-fs";
 
 function observableEntries(state: VfsState): unknown[] {

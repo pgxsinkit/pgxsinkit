@@ -45,7 +45,7 @@
 import { FS_ERRNO, FsError } from "./errors";
 import { MAX_SYMLINK_HOPS } from "./limits";
 import { parsePath } from "./path";
-import type { RepackReason, RepackedFileSystem, RepackedStat, RepackedVfsMetrics } from "./repacked-vfs";
+import type { RepackedFileSystem, RepackedStat, RepackedVfsMetrics, RepackReason } from "./repacked-vfs";
 
 /** One store served at one path prefix. */
 export interface RepackedMount {

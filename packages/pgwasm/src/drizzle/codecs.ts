@@ -11,14 +11,14 @@ import {
   parseGeometryArrayAndNormalize,
   parseGeometryTuple,
   parseGeometryXY,
+  type PgCodecs,
   refineGenericPgCodecs,
   textToDate,
   textToDateWithTz,
-  type PgCodecs,
 } from "drizzle-orm/pg-core/codecs";
 import { pgHexToUint8Array } from "drizzle-orm/utils";
 
-import { arrayParser, DATE, INTERVAL, TIMESTAMP, TIMESTAMPTZ, type Parser } from "../types";
+import { arrayParser, DATE, INTERVAL, type Parser, TIMESTAMP, TIMESTAMPTZ } from "../types";
 
 /**
  * The identity parsers the driver passes with every query: these types reach drizzle as Postgres'

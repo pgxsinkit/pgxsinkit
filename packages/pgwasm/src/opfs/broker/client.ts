@@ -46,9 +46,11 @@
 
 import { FsError } from "../core/errors";
 import {
+  errnoName,
   FAULT_NONE,
   FAULT_PROTOCOL,
   FAULT_STORE,
+  fsErrorNameOf,
   HEADER_ERRNO,
   HEADER_FAULT,
   HEADER_OPCODE,
@@ -58,6 +60,7 @@ import {
   HEADER_RESULT_LO,
   HEADER_SEQUENCE,
   HEADER_STATE,
+  joinResult,
   OPCODE_CLOSE,
   OPCODE_FSTAT,
   OPCODE_FSYNC,
@@ -78,14 +81,11 @@ import {
   PayloadReader,
   PayloadWriter,
   READDIR_DONE,
+  readStat,
   STATE_DETACHED,
   STATE_IDLE,
   STATE_REQUEST,
   STATE_RESPONSE,
-  errnoName,
-  fsErrorNameOf,
-  joinResult,
-  readStat,
 } from "./protocol";
 import type { BrokerStat, RepackedChannel } from "./protocol";
 

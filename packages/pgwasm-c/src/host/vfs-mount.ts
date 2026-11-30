@@ -1,7 +1,7 @@
 // Began as a copy of `@electric-sql/pglite` (taken under its PostgreSQL License option, © ElectricSQL
 // — see NOTICE). Owned outright (ADR-0062); compatibility with PGlite is an anti-goal — evolve freely.
 
-import { ERRNO_CODES, type BaseFilesystem } from "@pgxsinkit/pgwasm/fs";
+import { type BaseFilesystem, ERRNO_CODES } from "@pgxsinkit/pgwasm/fs";
 
 import type { EmscriptenFilesystemType, EmscriptenNode, EmscriptenStream, PostgresModule } from "./emscripten";
 

@@ -35,9 +35,9 @@ import type { SyncTableRegistry } from "@pgxsinkit/contracts";
 import { eventLaneDdlFingerprint, eventLaneStreamNames, renderEventLaneMigration } from "../events/ddl";
 import { renderPgxsinkitUtilitiesMigration } from "../migrations/utilities";
 import {
+  type ApplyFunctionRenderOptions,
   buildPlpgsqlBatchFunctionDdl,
   expectedApplyFingerprint,
-  type ApplyFunctionRenderOptions,
 } from "../mutations/plpgsql-apply";
 
 /** Exported for direct unit coverage of the flag surface (repeatable/comma-separated `--grant-execute-to`). */

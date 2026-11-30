@@ -39,6 +39,7 @@ import {
   HEADER_RESULT_HI,
   HEADER_RESULT_LO,
   HEADER_STATE,
+  isKnownOpcode,
   OPCODE_CLOSE,
   OPCODE_FSTAT,
   OPCODE_FSYNC,
@@ -60,13 +61,12 @@ import {
   PayloadOverflowError,
   PayloadReader,
   PayloadWriter,
+  planOpen,
   READDIR_DONE,
+  splitResult,
   STATE_DETACHED,
   STATE_REQUEST,
   STATE_RESPONSE,
-  isKnownOpcode,
-  planOpen,
-  splitResult,
   writeStat,
 } from "./protocol";
 import type { RepackedChannel, RepackedDoorbell } from "./protocol";

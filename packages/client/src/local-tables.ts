@@ -1,22 +1,22 @@
 import type { ColumnBuilderBase } from "drizzle-orm";
 import { getColumns } from "drizzle-orm";
 import {
+  type AnyPgTable,
   bigint,
   boolean,
   customType,
   getTableConfig,
   integer,
   jsonb,
+  type PgColumn,
   pgSchema,
   pgTable,
+  type PgTableWithColumns,
   pgView,
+  type PgViewWithSelection,
   text,
   uuid,
   varchar,
-  type AnyPgTable,
-  type PgColumn,
-  type PgTableWithColumns,
-  type PgViewWithSelection,
 } from "drizzle-orm/pg-core";
 
 import {

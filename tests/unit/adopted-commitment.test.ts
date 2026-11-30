@@ -20,11 +20,11 @@ import { prepopulatedDataDir } from "@pgxsinkit/pgwasm-c/prepopulated";
 import { live } from "@pgxsinkit/pgwasm/live";
 
 import {
-  type PgwasmClient,
   CommittedStoreUnreachableError,
   createPgwasmClient,
   createSyncClient,
   type FreshCommitmentSeams,
+  type PgwasmClient,
   resolveAdoptedCommitmentBarrier,
   type SyncClient,
 } from "../../packages/client/src/index";

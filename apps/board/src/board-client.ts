@@ -8,8 +8,8 @@ import {
   type BootReport,
   createSyncClient,
   ProvisionStalledError,
-  syncDebug,
   type SyncClient,
+  syncDebug,
 } from "@pgxsinkit/client";
 import { attachSyncRegistryStorage, type SyncRuntimeStatus } from "@pgxsinkit/contracts";
 import { createCBuild } from "@pgxsinkit/pgwasm-c";

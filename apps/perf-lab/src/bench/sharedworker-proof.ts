@@ -8,12 +8,12 @@
 
 import type { OpfsEngineClass } from "./engine-class";
 import {
+  deriveSharedWorkerProofVerdict,
   SHARED_WORKER_PROOF_STAGES,
   type SharedWorkerProof,
   type SharedWorkerProofStage,
   type SharedWorkerProofStageId,
   type SwProofOutbound,
-  deriveSharedWorkerProofVerdict,
 } from "./protocol";
 
 /** Silence deadline: the SharedWorker not reporting for this long fails the stage it went quiet in. */

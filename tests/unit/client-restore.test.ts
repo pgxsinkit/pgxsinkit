@@ -15,8 +15,8 @@ import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
 import {
   createSyncClient,
   RestoreTargetExistsError,
-  type SyncClient,
   storeTargetExists,
+  type SyncClient,
 } from "../../packages/client/src/index";
 import { opfsStoreDirectoryPath, storeIndexedDbDatabaseName } from "../../packages/client/src/store-path";
 import { memoryStoreForTests } from "../../packages/client/src/testing";

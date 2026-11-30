@@ -3,12 +3,12 @@
 // own database. Owned outright (ADR-0062).
 
 import { entityKind } from "drizzle-orm/entity";
-import { NoopLogger, type Logger } from "drizzle-orm/logger";
+import { type Logger, NoopLogger } from "drizzle-orm/logger";
 import { PgAsyncPreparedQuery, PgAsyncSession, PgAsyncTransaction } from "drizzle-orm/pg-core/async/session";
 import type { PgDialect } from "drizzle-orm/pg-core/dialect";
 import type { PgQueryResultHKT, PgTransactionConfig, PreparedQueryConfig } from "drizzle-orm/pg-core/session";
 import type { AnyRelations } from "drizzle-orm/relations";
-import { sql, type Query } from "drizzle-orm/sql/sql";
+import { type Query, sql } from "drizzle-orm/sql/sql";
 import type { Assume } from "drizzle-orm/utils";
 
 import type { Pgwasm, Results, Row, Transaction } from "../interface";

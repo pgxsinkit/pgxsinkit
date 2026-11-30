@@ -21,10 +21,10 @@ import { projectsSyncRegistry, projectsTable } from "@pgxsinkit/schema";
 import { createSyncServer } from "@pgxsinkit/server";
 import {
   createServerDb,
+  type NativeSyncStack,
   readIntegrationEnv,
   startNativeSyncStack,
   waitFor,
-  type NativeSyncStack,
 } from "@pgxsinkit/test-utils";
 
 import { fixedTestClaims } from "../support/claims";

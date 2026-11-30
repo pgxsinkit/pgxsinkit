@@ -1,11 +1,11 @@
-import { getTableConfig, getViewConfig, type AnyPgTable } from "drizzle-orm/pg-core";
+import { type AnyPgTable, getTableConfig, getViewConfig } from "drizzle-orm/pg-core";
 
 import {
   buildOverlayResolutionBarrier,
   buildSyncStateView,
   getLocalSyncPrimaryKeyColumns,
-  getSyncRegistrySchema,
   getProjectedColumns,
+  getSyncRegistrySchema,
   hashString,
   maybeQuoteIdentifier,
   quoteIdentifier,

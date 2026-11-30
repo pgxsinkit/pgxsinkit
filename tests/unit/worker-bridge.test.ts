@@ -21,9 +21,8 @@ import { live } from "@pgxsinkit/pgwasm/live";
 import {
   attachSyncClient,
   type BridgeEnvelope,
-  buildCopyFromBlobStatement,
   type BridgePort,
-  type PgwasmClient,
+  buildCopyFromBlobStatement,
   CommittedStoreUnreachableError,
   defineSyncWorker,
   ExecutionLimitMismatchError,
@@ -31,6 +30,7 @@ import {
   getSyncedLocalTable,
   identityCodec,
   isBridgeEnvelope,
+  type PgwasmClient,
   provisionSyncWorker,
   type SyncWorkerHost,
 } from "../../packages/client/src/index";

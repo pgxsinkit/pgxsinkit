@@ -1,14 +1,14 @@
 import { describe, expect, it } from "bun:test";
 
 import {
+  type ElectedEngineWorker,
   ENGINE_RELOCATED_CODE,
   EngineRelocatedError,
+  type EngineRelocatedOutcome,
+  type ExecutionLimitConfig,
   ExecutionLimitMismatchError,
   StoreDestroyRefusedError,
   wrapEngineWorker,
-  type ElectedEngineWorker,
-  type EngineRelocatedOutcome,
-  type ExecutionLimitConfig,
 } from "../../packages/client/src/index";
 
 describe("public engine-placement surface", () => {

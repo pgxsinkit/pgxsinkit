@@ -5,18 +5,18 @@ import { boolean, text, uuid } from "drizzle-orm/pg-core";
 import { openSubscriptionSession } from "@pgxsinkit/client";
 import { defineSyncRegistry, defineSyncTable, p } from "@pgxsinkit/contracts";
 import {
+  type CircuitsEngineClient,
   CircuitsEngineError,
   createRefreshHandler,
   createReleaseHandler,
   createSubscribeHandler,
+  type EntitlementSet,
   importStreamTokenKey,
   mintStreamToken,
   refreshPath,
   releasePath,
   releaseStreamGrants,
   subscribePath,
-  type CircuitsEngineClient,
-  type EntitlementSet,
 } from "@pgxsinkit/server";
 
 // The close half of the native subscribe path. Every grant subscribe hands out is one `POST /shapes`

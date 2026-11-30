@@ -2,7 +2,7 @@ import { Avatar, Badge, Button, Card, Group, Select, Stack, Text, TextInput, Tit
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 
-import { useMembershipActions, type MembershipActions } from "../admin/use-membership-actions";
+import { type MembershipActions, useMembershipActions } from "../admin/use-membership-actions";
 import { type TeamActions, useTeamActions } from "../admin/use-team-actions";
 import { useAuth } from "../auth/auth";
 import { type MembershipRow, type ProfileRow, useProfileMap, useTeamMemberships, useTeams } from "../data";

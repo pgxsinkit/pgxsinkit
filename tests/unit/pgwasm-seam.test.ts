@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
 import { cBuild } from "../../packages/pgwasm-c/src";
-import { UnsupportedFeatureError, type Results } from "../../packages/pgwasm/src";
+import { type Results, UnsupportedFeatureError } from "../../packages/pgwasm/src";
 import { live } from "../../packages/pgwasm/src/live";
 import { protocol, serialize } from "../../packages/pgwasm/src/protocol";
 import { closeTestPgwasms, createTestPgwasm } from "./support/pgwasm";

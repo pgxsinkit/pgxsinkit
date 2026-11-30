@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { RepackedSyncClient } from "../../packages/pgwasm/src/opfs/broker/client";
 import {
+  createWasiPreview1Fs,
   LOOKUPFLAGS_SYMLINK_FOLLOW,
   OFLAGS_CREAT,
   OFLAGS_DIRECTORY,
@@ -10,12 +11,11 @@ import {
   RIGHTS_FD_WRITE,
   WASI_ERRNO,
   WASI_FILETYPE,
-  createWasiPreview1Fs,
 } from "../../packages/pgwasm/src/opfs/wasi/preview1";
 import type { WasiPreview1Fs } from "../../packages/pgwasm/src/opfs/wasi/preview1";
 import { startBrokerWorker } from "./support/pgwasm-opfs/broker-harness";
 import type { BrokerWorkerHandle } from "./support/pgwasm-opfs/broker-harness";
-import { GuestMemory, decodeDirents } from "./support/pgwasm-opfs/wasi-guest";
+import { decodeDirents, GuestMemory } from "./support/pgwasm-opfs/wasi-guest";
 
 // The seam a guest actually meets: `path_symlink` / `path_readlink` marshalled through guest memory,
 // over the SharedArrayBuffer broker, against a store in another thread. `SYMLINK_FOLLOW` is the whole

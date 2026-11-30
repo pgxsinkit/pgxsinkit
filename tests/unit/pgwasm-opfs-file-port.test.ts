@@ -169,7 +169,7 @@ describe("opfs-repacked file-backed port", () => {
 
     const handle = await port.acquire("arena.bin", "store.acquire.arena");
     expect(await port.enumerate("store.enumerate.locked")).toEqual([{ name: "arena.bin", kind: "file" }]);
-    expect(port.acquire("arena.bin", "store.acquire.arena")).rejects.toBeInstanceOf(StoreOwnedError);
+    await expect(port.acquire("arena.bin", "store.acquire.arena")).rejects.toBeInstanceOf(StoreOwnedError);
     handle.close();
     // Released, so the same name can be taken again.
     (await port.acquire("arena.bin", "store.acquire.arena")).close();
@@ -178,6 +178,8 @@ describe("opfs-repacked file-backed port", () => {
     // over a directory it does not own.
     mkdirSync(join(directory, "not-ours"), { recursive: true });
     expect(await port.enumerate("store.enumerate.initial")).toContainEqual({ name: "not-ours", kind: "directory" });
-    expect(RepackedVfs.open(new FileRepackedPort(directory), { extentSize: EXTENT_SIZE })).rejects.toThrow("not-ours");
+    await expect(RepackedVfs.open(new FileRepackedPort(directory), { extentSize: EXTENT_SIZE })).rejects.toThrow(
+      "not-ours",
+    );
   });
 });

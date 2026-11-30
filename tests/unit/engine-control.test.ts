@@ -11,18 +11,18 @@ import { describe, expect, it } from "bun:test";
 import {
   assertSameExecutionLimit,
   ENGINE_RELOCATED_CODE,
-  EngineRelocatedError,
+  type EngineControlMessage,
+  type EngineIdentity,
   engineIdentityEquals,
+  EngineRelocatedError,
   engineRelocatedFromWire,
+  type EngineRelocatedOutcome,
   engineRelocatedToWire,
+  type ExecutionLimitConfig,
   ExecutionLimitMismatchError,
   isStaleIdentity,
   mintEngineIdentity,
   shouldApplyControlMessage,
-  type EngineControlMessage,
-  type EngineIdentity,
-  type EngineRelocatedOutcome,
-  type ExecutionLimitConfig,
 } from "../../packages/client/src/worker/engine-control";
 
 // ─── A. Engine identity ────────────────────────────────────────────────────────

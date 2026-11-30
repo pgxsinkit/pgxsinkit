@@ -13,13 +13,13 @@ import {
 import {
   computeEventPollWaitMs,
   defineEventConsumer,
-  MalformedEventQueueMessageError,
   type EventConsumer,
   type EventConsumerBatch,
   type EventConsumerSleep,
   type EventDeadLetterReport,
   type EventPollReport,
   type EventQueue,
+  MalformedEventQueueMessageError,
 } from "@pgxsinkit/server";
 
 import { createFakeEventQueue, type FakeEventQueue } from "./support/event-queue-fake";

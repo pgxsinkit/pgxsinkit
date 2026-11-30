@@ -17,10 +17,10 @@ import { live } from "@pgxsinkit/pgwasm/live";
 
 import {
   attachSyncClient,
-  type PgwasmClient,
   createSyncClient,
   defineSyncWorker,
   getAllMutationsView,
+  type PgwasmClient,
   type SyncClient,
   type SyncWorkerHost,
 } from "../../packages/client/src/index";

@@ -9,12 +9,12 @@ import { defineEventStream, defineSyncRegistry, defineSyncTable } from "@pgxsink
 import { projectsSyncRegistry } from "@pgxsinkit/schema";
 
 import {
+  findMigrationCarrying,
   parseArgs,
   resolveDrizzleOutDir,
   resolveRegistryModulePath,
   selectRegistryExport,
 } from "../../packages/server/src/cli/generate";
-import { findMigrationCarrying } from "../../packages/server/src/cli/generate";
 import { eventLaneDdlFingerprint, renderEventLaneMigration } from "../../packages/server/src/events/ddl";
 
 describe("pgxsinkit-generate --utilities snapshot compatibility", () => {
