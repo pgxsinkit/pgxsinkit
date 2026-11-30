@@ -1,11 +1,30 @@
 # 0012 — durable-streams needs a persistent volume before staging
 
-Status: candidate (recorded 2026-08-22)
-Opened: 2026-08-22 · Area: `infra/` (no k8s/Helm deployment of `ds` exists yet), `infra/compose/*.yml`
-Reopen trigger: the first k8s/Helm deployment of the `ds` service is authored. This must be settled in
-that change, not after it — a wrong answer here is invisible until the node that proves it wrong.
+Status: local-path pod replacement qualified on 2026-11-30; staging-specific checks remain open
+Opened: 2026-08-22 · Area: deployment of the Circuits log server
+Reopen trigger: deployment with a different storage class, loss of an acknowledged write or
+stream handle across pod replacement, or qualification of a staging environment.
 
-## Context
+## Kubernetes qualification (2026-11-30)
+
+The Circuits 0.2.0 consumer Helm values enable WAL on a dedicated, dynamically provisioned
+8 GiB ReadWriteOnce `local-path` claim. Helm retains the claim on uninstall. A disposable
+namespace exercised the rendered log-server Deployment, its non-root filesystem permissions
+and the same storage class. After Kubernetes replaced the pod, the log server reopened the
+original stream. A read from the saved offset returned exactly the bytes appended after replacement.
+
+With the 0.2.0 engine and a disposable PostgreSQL 19 source, a shape backfilled a row before
+pod replacement. The replacement mounted the same claim, served the same shape handle and
+snapshot bytes at the original offset, and delivered the next Postgres update exactly once
+from that offset. A read from the new offset returned no further rows. During pod termination
+the replacement briefly encountered the old process's data-directory lock. Kubernetes retried
+and the stream resumed after the old owner exited.
+
+This covers replacement on the same node. If the disk is lost, this deployment rebuilds derived
+state from application Postgres with a fresh catalog and replication slot. Storage performance
+under load, network storage and staging network isolation need their own qualification.
+
+## Original investigation (2026-08-22)
 
 Everything below follows from one fact: **the Circuits engine keeps its durable shape catalog inside
 durable-streams**, as the `meta/catalog` stream (`apps/engine/src/engine/catalog.rs`,
@@ -106,7 +125,7 @@ no-loss/no-torn oracle across multiple generations per seed — plus named regre
 short-tail cases. The lanes fsync to the container's writable layer, which is overlayfs on the node's
 local disk. All of that is the same filesystem path a local-path PVC gives you.
 
-What remains untested is narrower than it first looks:
+At the time of the original investigation, the following checks remained:
 
 - **k8s plumbing, not durable-streams behaviour** — that the volume mounts where expected with usable
   permissions, and that a pod restart re-opens the same directory cleanly. The crash simulation covers

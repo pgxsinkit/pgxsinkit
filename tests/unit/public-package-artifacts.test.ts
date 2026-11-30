@@ -1,9 +1,9 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
-import { type PublicPackage, publicPackages } from "../../scripts/build-public-packages";
+import { emitPackageDeclarations, type PublicPackage, publicPackages } from "../../scripts/build-public-packages";
 import { builtinSpecifiers, unstubbedBuiltins } from "./support/node-builtins";
 
 // The published-bundle artifact contract (ADR-0037 §2 for react, generalized to every public
@@ -256,4 +256,61 @@ describe("published licence files", () => {
       expect([...required].filter((file) => !packed.includes(file))).toEqual([]);
     });
   }
+});
+
+describe("packed pgwasm-c declarations", () => {
+  it("typechecks without browser libraries or checking implementation sources", () => {
+    const scratchParent = join(repoRoot, "tmp", "agents");
+    mkdirSync(scratchParent, { recursive: true });
+    const scratch = mkdtempSync(join(scratchParent, "pgwasm-c-consumer-"));
+    try {
+      for (const name of ["pgwasm", "pgwasm-c"]) {
+        const packageDir = `packages/${name}`;
+        emitPackageDeclarations(packageDir);
+        const tarball = join(scratch, `${name}.tgz`);
+        execFileSync("bun", ["pm", "pack", "--filename", tarball, "--ignore-scripts"], {
+          cwd: join(repoRoot, packageDir),
+          stdio: "pipe",
+        });
+        const installedDir = join(scratch, "node_modules", "@pgxsinkit", name);
+        mkdirSync(installedDir, { recursive: true });
+        execFileSync("tar", ["-xzf", tarball, "--strip-components=1", "-C", installedDir]);
+      }
+      writeFileSync(
+        join(scratch, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "ESNext",
+            lib: ["ESNext"],
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            types: [],
+            strict: true,
+            skipLibCheck: true,
+            noEmit: true,
+          },
+          files: ["consumer.ts"],
+        }),
+      );
+      writeFileSync(
+        join(scratch, "consumer.ts"),
+        'import { cBuild, createCBuild } from "@pgxsinkit/pgwasm-c";\n' +
+          'import { amcheck } from "@pgxsinkit/pgwasm-c/contrib/amcheck";\n' +
+          'import { prepopulatedDataDir } from "@pgxsinkit/pgwasm-c/prepopulated";\n' +
+          "void cBuild;\nvoid createCBuild;\nvoid amcheck;\nvoid prepopulatedDataDir;\n",
+      );
+      const compiler = join(repoRoot, "node_modules", ".bin", "tsc");
+      const checked = spawnSync(compiler, ["--project", join(scratch, "tsconfig.json"), "--listFiles"], {
+        encoding: "utf8",
+      });
+      const files = checked.stdout.trim().split(/\r?\n/);
+      expect(files.filter((line) => line.includes("error TS"))).toEqual([]);
+      expect(checked.stderr).toBe("");
+      expect(checked.status).toBe(0);
+      // skipLibCheck cannot protect a consumer from a .ts implementation pulled in by a declaration.
+      expect(files.filter((file) => file.includes("node_modules/@pgxsinkit/") && !file.endsWith(".d.ts"))).toEqual([]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
 });

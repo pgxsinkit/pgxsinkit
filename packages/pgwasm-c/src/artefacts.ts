@@ -11,6 +11,7 @@
 import createInitdbModule from "../artefacts/initdb.js";
 import createPostgresModule from "../artefacts/postgres.js";
 import { ARTEFACT_FILES } from "./artefact-pins";
+import type { InitdbModule, ModuleFactory, PostgresModule } from "./host/emscripten";
 
 let postgresWasm: URL | undefined;
 let fsBundle: URL | undefined;
@@ -39,8 +40,8 @@ export const cBuildArtefacts = {
  * files, to open stores that release wrote (the build seam stays one implementation).
  */
 export interface CBuildArtefactSet {
-  readonly createPostgresModule: typeof createPostgresModule;
-  readonly createInitdbModule: typeof createInitdbModule;
+  readonly createPostgresModule: ModuleFactory<PostgresModule>;
+  readonly createInitdbModule: ModuleFactory<InitdbModule>;
   readonly postgresWasm: URL;
   readonly fsBundle: URL;
   readonly initdbWasm: URL;
