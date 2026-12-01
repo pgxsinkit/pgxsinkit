@@ -526,9 +526,12 @@ small Chromium gains came with object-mode regressions on Bun/WebKit and extra t
 direct reader cases cover cstrings, invalid UTF-8 replacement, nonzero offsets, malformed ranges
 and binary ownership. Text decoding borrows a view only during synchronous conversion; escaping
 binary values retain owning copies and malformed ranges retain the former slice behavior.
-`worker-live-diff.test.ts` additionally pins first-duplicate-wins across refreshes, missing/repeated
-order entries, empty results, fresh output arrays and unchanged row identity. Live diff membership
-uses its existing Map and materialization produces one output array.
+`worker-live-diff.test.ts` checks first-duplicate-wins for explicitly keyed refreshes, missing and
+repeated order entries, empty results, fresh output arrays and unchanged row identity. Keyless
+queries preserve every occurrence of an equal projected row in SQL result order.
+`worker-live-keepalive.test.ts` exercises this through the worker bridge on pgwasm. Two subscribers
+share a query, join at different times, and receive the same rows as a direct read after one of
+several equal projected rows is deleted.
 
 The [performance review](research/0002-pgwasm-typescript-performance-candidates.md#implementation-evidence)
 records repeated Bun/Chromium/WebKit comparisons, allocation observations and measurement limits.

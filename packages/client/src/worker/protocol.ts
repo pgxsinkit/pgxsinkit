@@ -421,7 +421,8 @@ export interface SubscribePayload {
   /**
    * The result's primary-key columns, driving diff keying (§4). One column → the incremental path
    * (`live.incrementalQuery`); many → worker-side diff by composite PK; empty/absent → value-identity
-   * fallback for a keyless query. When {@link fields} is supplied these name the ALIASED result columns.
+   * fallback with separate occurrences for equal keyless rows. When {@link fields} is supplied these name
+   * the ALIASED result columns.
    */
   pkColumns?: string[];
   /** Lazy relations to activate before the query runs (ADR-0021), forwarded to the worker's `prepareQuery`. */
@@ -475,7 +476,7 @@ export interface LiveHydratedPayload {
  */
 export interface LiveDiffPayload {
   queryId: string;
-  /** Every result key in ORDER BY order (the query's delivered order). */
+  /** Every result key in delivered order, including a distinct key for each equal keyless occurrence. */
   order: string[];
   added: { key: string; row: Record<string, unknown> }[];
   changed: { key: string; row: Record<string, unknown> }[];

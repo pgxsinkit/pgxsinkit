@@ -104,6 +104,46 @@ afterEach(async () => {
 });
 
 describe("live-query keep-alive over the worker bridge (ADR-0040 Slice 4)", () => {
+  it("delivers every ordered occurrence of a keyless projection to initial and joining subscribers", async () => {
+    const host = await makeHost();
+    const tab = await attach(host);
+    await tab.ready;
+    const todos = tab.tables.todos;
+    const lastId = "d0000000-0000-0000-0000-000000000000";
+    await todos.create({ id: ID_A, title: "A", done: false });
+    await todos.create({ id: "b0000000-0000-0000-0000-000000000000", title: "B", done: false });
+    await todos.create({ id: "c0000000-0000-0000-0000-000000000000", title: "A", done: false });
+    const query = tab.drizzle.select({ title: readModel.title }).from(readModel).orderBy(readModel.id).toSQL();
+    type Row = { title: string };
+    const added = Promise.withResolvers<Row[]>();
+    const removedA = Promise.withResolvers<Row[]>();
+    const removedB = Promise.withResolvers<Row[]>();
+    const first = await tab.subscribeLiveRows<Row>(query, (rows) => {
+      if (rows.length === 4) added.resolve(rows);
+      if (rows[0]?.title === "B") removedA.resolve(rows);
+    });
+    expect(first.initialRows.map((row) => row.title)).toEqual(["A", "B", "A"]);
+
+    await todos.create({ id: lastId, title: "A", done: false });
+    const four = await added.promise;
+    expect(four.map((row) => row.title)).toEqual(["A", "B", "A", "A"]);
+    const second = await tab.subscribeLiveRows<Row>(query, (rows) => {
+      if (rows[0]?.title === "B") removedB.resolve(rows);
+    });
+    expect(second.initialRows).toEqual(four);
+    expect(liveRegistrations).toBe(1);
+
+    await todos.delete({ id: ID_A });
+    const expected = await tab.query((client) =>
+      client.drizzle.select({ title: readModel.title }).from(readModel).orderBy(readModel.id),
+    );
+    expect(expected).toEqual([{ title: "B" }, { title: "A" }, { title: "A" }]);
+    expect(await removedA.promise).toEqual(expected);
+    expect(await removedB.promise).toEqual(expected);
+    first.unsubscribe();
+    second.unsubscribe();
+  });
+
   it("reuses the retained registration on resubscribe within grace, and disposes cleanly while retained", async () => {
     const host = await makeHost();
     const tab = await attach(host);

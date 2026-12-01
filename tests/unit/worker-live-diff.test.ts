@@ -82,6 +82,27 @@ describe("computeLiveDiff (worker-side)", () => {
     expect(diff.removed).toEqual([JSON.stringify({ label: "x" })]);
     expect(diff.changed).toEqual([]);
   });
+
+  it("keeps keyless occurrences distinct as rows reorder, disappear and return", () => {
+    const a = { label: "A" };
+    const otherA = { ...a };
+    const b = { label: "A\u00001" };
+    const initial = [a, b, otherA];
+    const state = seedLiveDiffState(initial, []);
+    const materializer = new LiveRowsMaterializer([]);
+    materializer.seed(initial);
+
+    const moved = computeLiveDiff(state, [b, a, otherA]);
+    expect(moved.added).toEqual([]);
+    expect(moved.changed).toEqual([]);
+    expect(moved.removed).toEqual([]);
+    const reordered = materializer.apply(moved);
+    expect(reordered[1]).toBe(a);
+    expect(reordered[2]).toBe(otherA);
+
+    expect(materializer.apply(computeLiveDiff(state, [b]))).toEqual([b]);
+    expect(materializer.apply(computeLiveDiff(state, initial))).toEqual(initial);
+  });
 });
 
 describe("LiveRowsMaterializer (tab-side)", () => {

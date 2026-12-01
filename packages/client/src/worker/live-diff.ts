@@ -15,13 +15,26 @@ const KEY_SEP = String.fromCharCode(0);
  * diff-keying identity, so a row whose PK is unchanged is the SAME logical row even if other columns moved.
  * Without `pkColumns` (a keyless query) fall back to the whole-row JSON value: still diff-shaped (never a
  * full resend), but an update surfaces as remove+add rather than a `changed` — the documented keyless
- * fallback. Duplicate identical keyless rows collapse under this scheme (accepted for the fallback).
+ * fallback. Repeated keyless rows receive occurrence suffixes when building a snapshot or diff.
  */
 export function rowKey(row: Record<string, unknown>, pkColumns: readonly string[] | undefined): string {
   if (pkColumns && pkColumns.length > 0) {
     return pkColumns.map((col) => String(row[col])).join(KEY_SEP);
   }
   return JSON.stringify(row);
+}
+
+/** Keep each equal keyless row, with stable occurrence keys in the result's delivered order. */
+function keylessOccurrenceKey(
+  key: string,
+  rows: ReadonlyMap<string, unknown>,
+  duplicates: Map<string, number>,
+): string {
+  if (!rows.has(key)) return key;
+  const occurrence = (duplicates.get(key) ?? 0) + 1;
+  duplicates.set(key, occurrence);
+  // JSON escapes NUL characters, so the suffix cannot collide with another serialized row.
+  return `${key}${KEY_SEP}${occurrence}`;
 }
 
 /** A shallow value-equality over a row's own enumerable keys — decides `changed` vs unchanged in a diff. */
@@ -35,7 +48,7 @@ function rowsEqual(a: Record<string, unknown>, b: Record<string, unknown>): bool
   return true;
 }
 
-/** The worker's per-subscription memory: the last delivered rows keyed by {@link rowKey}, in delivered order. */
+/** The worker's per-subscription memory, including keyless occurrences, in delivered order. */
 export interface LiveDiffState {
   pkColumns?: readonly string[];
   /** key → the exact row body last sent, so the next diff can detect `changed` and skip unchanged rows. */
@@ -48,7 +61,12 @@ export function seedLiveDiffState(
   pkColumns: readonly string[] | undefined,
 ): LiveDiffState {
   const previous = new Map<string, Record<string, unknown>>();
-  for (const row of rows) previous.set(rowKey(row, pkColumns), row);
+  const duplicates = pkColumns?.length ? undefined : new Map<string, number>();
+  for (const row of rows) {
+    const baseKey = rowKey(row, pkColumns);
+    const key = duplicates ? keylessOccurrenceKey(baseKey, previous, duplicates) : baseKey;
+    previous.set(key, row);
+  }
   return { ...(pkColumns ? { pkColumns } : {}), previous };
 }
 
@@ -66,12 +84,13 @@ export function computeLiveDiff(
   const added: { key: string; row: Record<string, unknown> }[] = [];
   const changed: { key: string; row: Record<string, unknown> }[] = [];
   const nextMap = new Map<string, Record<string, unknown>>();
+  const duplicates = state.pkColumns?.length ? undefined : new Map<string, number>();
 
   for (const row of nextRows) {
-    const key = rowKey(row, state.pkColumns);
-    // A duplicate key within one result set (composite PK not actually unique, or a keyless collision):
-    // keep the first, so `order`/diff stay a faithful set. Rare; the read projections are PK-unique.
-    if (nextMap.has(key)) continue;
+    const baseKey = rowKey(row, state.pkColumns);
+    // Explicit primary-key columns promise uniqueness. Preserve the first row if that promise is broken.
+    if (!duplicates && nextMap.has(baseKey)) continue;
+    const key = duplicates ? keylessOccurrenceKey(baseKey, nextMap, duplicates) : baseKey;
     nextMap.set(key, row);
     order.push(key);
 
@@ -112,8 +131,10 @@ export class LiveRowsMaterializer<TRow extends Record<string, unknown> = Record<
   seed(initialRows: readonly TRow[]): TRow[] {
     this.byKey = new Map();
     this.rows = [];
+    const duplicates = this.pkColumns?.length ? undefined : new Map<string, number>();
     for (const row of initialRows) {
-      const key = rowKey(row, this.pkColumns);
+      const baseKey = rowKey(row, this.pkColumns);
+      const key = duplicates ? keylessOccurrenceKey(baseKey, this.byKey, duplicates) : baseKey;
       this.byKey.set(key, row);
       this.rows.push(row);
     }
