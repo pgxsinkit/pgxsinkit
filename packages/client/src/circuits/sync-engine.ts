@@ -92,6 +92,8 @@ export interface CircuitsShapeSpec {
 
 export interface CircuitsSyncOptions {
   pg: Pgwasm;
+  /** Cancels streams while their first response is pending, before a handle can be returned. */
+  signal?: AbortSignal;
   registry: SyncTableRegistry;
   /** Subscription key for persisted resume state; `null` disables persistence. */
   key: string | null;
@@ -133,6 +135,8 @@ export interface CircuitsSyncOptions {
 
 export interface CircuitsSyncHandle {
   unsubscribe(): void;
+  /** Await the last apply after unsubscribe has cancelled further deliveries. */
+  settled(): Promise<void>;
   readonly isUpToDate: boolean;
 }
 
@@ -439,6 +443,7 @@ export async function syncCircuitsShapes(options: CircuitsSyncOptions): Promise<
         do {
           commitRerun = false;
           if (!(await gateOpen())) break;
+          if (unsubscribed) break;
           await commitHeld();
         } while (commitRerun && !degraded && !unsubscribed);
       } finally {
@@ -498,6 +503,7 @@ export async function syncCircuitsShapes(options: CircuitsSyncOptions): Promise<
   };
 
   const group: ShapeGroup = createShapeGroup({
+    ...(options.signal ? { signal: options.signal } : {}),
     shapes: Object.fromEntries(
       shapeNames.map((shapeName) => [
         shapeName,
@@ -547,6 +553,9 @@ export async function syncCircuitsShapes(options: CircuitsSyncOptions): Promise<
     unsubscribe(): void {
       unsubscribed = true;
       group.unsubscribeAll();
+    },
+    settled: async () => {
+      await commitInFlight;
     },
     get isUpToDate(): boolean {
       // Never claim up-to-date on an unapplied commit or after going degraded: the read cache must

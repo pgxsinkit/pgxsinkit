@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 
 import { boolean, text, uuid } from "drizzle-orm/pg-core";
 
-import { startCircuitsSync } from "@pgxsinkit/client";
+import { createSyncClient, startCircuitsSync } from "@pgxsinkit/client";
 import {
   defineSyncRegistry,
   defineSyncTable,
@@ -27,6 +27,7 @@ import {
 } from "@pgxsinkit/server";
 
 import { migrateSubscriptionMetadataTables } from "../../packages/client/src/sync/subscription-state";
+import { memoryStoreForTests } from "../../packages/client/src/testing";
 import { createTablesFromSchema, drizzleOver } from "../support/drizzle";
 import { createFreshTestPgwasm } from "../support/pgwasm-store";
 
@@ -289,6 +290,82 @@ describe("circuits group sync", () => {
 
   afterAll(async () => {
     await pg.close();
+  });
+
+  it("restarts a reset cache from a full snapshot and holds new readiness until it is applied", async () => {
+    const byOffering = { [OFF_A]: [envelope(ROW_A1, OFF_A)] };
+    const transport = router({ engine: stubEngine("reset"), held: [OFF_A], byOffering });
+    let subscribeCount = 0;
+    const snapshotOffsets: Array<string | null> = [];
+    let releaseSnapshot!: () => void;
+    const snapshotHeld = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    let snapshotRequested!: () => void;
+    const secondSnapshot = new Promise<void>((resolve) => {
+      snapshotRequested = resolve;
+    });
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === subscribePath) subscribeCount += 1;
+      if (url.pathname.startsWith("/shape/")) {
+        if (url.searchParams.has("live")) {
+          return new Promise<Response>((_resolve, reject) => {
+            const abort = () => reject(new DOMException("Aborted", "AbortError"));
+            if (init?.signal?.aborted) abort();
+            else init?.signal?.addEventListener("abort", abort, { once: true });
+          });
+        }
+        const offset = url.searchParams.get("offset");
+        if (offset === "-1") snapshotOffsets.push(offset);
+        if (subscribeCount === 2 && offset !== "-1") {
+          snapshotRequested();
+          await snapshotHeld;
+        }
+        if (subscribeCount === 2 && offset === "-1") {
+          // The replacement snapshot has more than one page. Starting its reader can resolve while
+          // the last page is held, and neither rows nor readiness may advance until that tail lands.
+          const response = await transport(input, init);
+          const headers = new Headers(response.headers);
+          headers.delete("Stream-Up-To-Date");
+          return new Response(response.body, { headers });
+        }
+      }
+      return transport(input, init);
+    }) as typeof fetch);
+    const client = await createSyncClient({
+      registry,
+      controlPlaneUrl: "http://api",
+      streamBaseUrl: "http://edge",
+      batchWriteUrl: "http://api/api/mutations",
+      ...memoryStoreForTests("cache-reset-transport"),
+    });
+    try {
+      expect(await outcomeWithin(client.ready, 3000)).toBe("settled");
+      await client.ready;
+      expect(await client.query(({ drizzle }) => drizzle.select({ id: content.id }).from(content))).toEqual([
+        { id: ROW_A1 },
+      ]);
+      byOffering[OFF_A] = [envelope(ROW_A2, OFF_A)];
+      const reset = client.dropReadCache();
+      expect(await outcomeWithin(reset, 3000)).toBe("settled");
+      await reset;
+      expect(await outcomeWithin(secondSnapshot, 3000)).toBe("settled");
+      expect(await outcomeWithin(client.readCacheReady(), 30)).toBe("pending");
+      expect(await outcomeWithin(client.groupReady("content"), 30)).toBe("pending");
+      releaseSnapshot();
+      await client.readCacheReady();
+      expect(await client.query(({ drizzle }) => drizzle.select({ id: content.id }).from(content))).toEqual([
+        { id: ROW_A2 },
+      ]);
+      await client.dropReadCache();
+      await client.readCacheReady();
+      expect(snapshotOffsets).toEqual(["-1", "-1", "-1"]);
+    } finally {
+      releaseSnapshot();
+      await client.stop();
+      fetchSpy.mockRestore();
+    }
   });
 
   it("fans one shared shape out to a stream per entitled scope, into one table", async () => {

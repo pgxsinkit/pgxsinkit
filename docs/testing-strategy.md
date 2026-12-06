@@ -921,6 +921,12 @@ The concurrent mixed-load harness now keeps the shared hot row pool limited to r
 
 ## Provisioning parity
 
+Read-cache recovery is covered by worker bridge tests that preserve pending edits and replace live
+registrations, refuse active readers and peer tabs, and permit retry after readers detach. The existing
+Event-lane lifecycle test verifies that resets preserve the Outbox's exact event identities and ordinals.
+The coordinated reset restarts the Circuits reader and replaces eager catch-up readiness, so consumers
+must mount new live reads after reset and await `readCacheReady()` before trusting a complete local cache.
+
 Integration coverage should reflect the provisioning workflow described in:
 
 - `docs/migrations.md`

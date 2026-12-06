@@ -191,6 +191,8 @@ export interface CircuitsTableSyncResult {
 
 export interface CircuitsGroupSyncResult {
   unsubscribe: () => void;
+  /** Stop every group and await opens and applies before rebuilding the local read cache. */
+  stopAndDrain: () => Promise<void>;
   tables: Record<string, CircuitsTableSyncResult>;
   /**
    * Start a held lazy group. Idempotent and single-flight; resolves once it has caught up — EXCEPT
@@ -380,6 +382,18 @@ export async function startCircuitsSync(
   const promoted = new Set(options.promotedGroups ?? []);
 
   const groups = new Map<string, GroupRuntime>();
+  const retiredApplies = new Set<Promise<void>>();
+  const inFlightOpens = new Set<Promise<void>>();
+  const retireHandle = (handle: CircuitsSyncHandle | null): void => {
+    if (!handle) return;
+    handle.unsubscribe();
+    const settled = handle.settled();
+    retiredApplies.add(settled);
+    void settled.then(
+      () => retiredApplies.delete(settled),
+      () => retiredApplies.delete(settled),
+    );
+  };
   const groupKeyByTable = new Map<string, string>();
   for (const spec of specs) {
     const groupKey = groupKeyOf(spec);
@@ -688,7 +702,17 @@ export async function startCircuitsSync(
    * attempt — see {@link scheduleRestart} — because "the edge is not answering" is a condition that
    * ends by itself.
    */
-  async function openGroup(
+  function openGroup(group: GroupRuntime, bootStamp?: GroupBootStamp, onFirstAttempt?: () => void): Promise<void> {
+    const opened = openGroupInner(group, bootStamp, onFirstAttempt);
+    inFlightOpens.add(opened);
+    void opened.then(
+      () => inFlightOpens.delete(opened),
+      () => inFlightOpens.delete(opened),
+    );
+    return opened;
+  }
+
+  async function openGroupInner(
     group: GroupRuntime,
     bootStamp?: GroupBootStamp,
     onFirstAttempt?: () => void,
@@ -727,6 +751,7 @@ export async function startCircuitsSync(
 
     const handle = await syncCircuitsShapes({
       pg,
+      signal: controlPlaneRequests.signal,
       registry: options.registry,
       key: group.groupKey,
       metadataSchema: options.metadataSchema,
@@ -763,6 +788,7 @@ export async function startCircuitsSync(
 
     if (abandoned()) {
       handle.unsubscribe();
+      await handle.settled();
       session.close();
       return;
     }
@@ -817,7 +843,7 @@ export async function startCircuitsSync(
     options.onStreamError?.(cause);
     // Down before the backoff, not after: a dead stream still holds a connection and its token thunk
     // still fires, and the re-subscribe below is going to replace both.
-    group.handle?.unsubscribe();
+    retireHandle(group.handle);
     group.session?.close();
     group.handle = null;
     group.session = null;
@@ -919,7 +945,7 @@ export async function startCircuitsSync(
     group.restartPromise = null;
     group.restartAttempt = 0;
     group.pendingRefusedNotifications = [];
-    group.handle?.unsubscribe();
+    retireHandle(group.handle);
     group.session?.close();
     group.handle = null;
     group.session = null;
@@ -952,9 +978,10 @@ export async function startCircuitsSync(
     torn = true;
     signalTorn();
     controlPlaneRequests.abort();
+    options.signal?.removeEventListener("abort", tearDown);
     for (const group of groups.values()) {
       group.generation += 1;
-      group.handle?.unsubscribe();
+      retireHandle(group.handle);
       group.session?.close();
     }
   }
@@ -1023,6 +1050,18 @@ export async function startCircuitsSync(
 
   return {
     unsubscribe: tearDown,
+    stopAndDrain: async () => {
+      tearDown();
+      await Promise.all(
+        [...groups.values()].flatMap((group) => [
+          group.handle?.settled(),
+          group.startPromise?.catch(() => undefined),
+          group.restartPromise?.catch(() => undefined),
+        ]),
+      );
+      await Promise.all([...retiredApplies]);
+      await Promise.allSettled([...inFlightOpens]);
+    },
     tables,
     ensureGroupStarted,
     stopGroup,

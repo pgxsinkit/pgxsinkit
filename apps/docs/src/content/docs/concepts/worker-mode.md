@@ -324,8 +324,9 @@ included — nothing is re-derived from per-group catch-up readiness, which is t
 `groupReady` answers. Before the first snapshot, and for an unknown key, it reads `false`; a detached
 client keeps its last snapshot.
 
-What remains unproxied is structural, not a slice gap: `pgwasm` (the tab holds no local store) and
-`dropReadCache` (an engine-wide cache rebuild).
+Direct `pgwasm` access requires a local store. `dropReadCache()` runs on the owned engine after live
+queries have been unsubscribed and peer tabs closed. Its `readCacheReady()` companion awaits the
+replacement cache's eager catch-up. See [local store lifecycle](/concepts/local-store-lifecycle/).
 
 `destroy()` **is** proxied under a supervisor that survives engine shutdown. It refuses with
 `StoreDestroyRefusedError` while another tab is attached and refuses while journal mutations are owed

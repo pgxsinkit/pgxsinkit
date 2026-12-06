@@ -49,6 +49,7 @@ import { wrapLiveQueryForMaterialization } from "../live-rows-sql";
 import type { LocalStoreVersionEvent } from "../local-store";
 import { createOpfsEffects } from "../opfs-effects";
 import { type PlacementProbeResult, probeOpfsSyncAccess } from "../placement-probe";
+import { ReadCacheResetRefusedError } from "../read-cache-reset";
 import { assertStoreBuild } from "../store-build";
 import { createStoreEngineResolver, type StoreEngineFactory, type StoreEngineModuleLoader } from "../store-engine";
 import { idbStoreExists, META_STORE_UNAVAILABLE, readStoreMetaRecord, writeStoreMetaRecord } from "../store-meta";
@@ -403,12 +404,16 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
   const workerTestMarker = readTestStoreMarker(options);
 
   const ports = new Set<BridgePort>();
+  const attachedPorts = new Set<BridgePort>();
   const liveSubs = new Map<string, LiveSub>();
   // The live-query lifecycle (pgwasm registration, diff listener, and the ADR-0040 decision-1 awaited-teardown
   // set) lives in a single manager owned per engine. Created lazily on first subscribe because it needs the
   // booted client's `live` namespace (`active.pgwasm.live`); the worker never restarts its engine in place
   // (ADR-0040 decision 7), so one manager serves the host's whole lifetime. `close()` disposes it.
   let liveManager: LiveQueryManager | null = null;
+  let resettingReadCache = false;
+  let readCacheResetTask: Promise<void> | null = null;
+  let readCacheGeneration = 0;
   const ensureLiveManager = (active: SyncClient<TRegistry>): LiveQueryManager =>
     (liveManager ??= createLiveQueryManager({
       live: active.pgwasm.live,
@@ -858,6 +863,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
 
   // ─── Write / mutation-state RPC dispatch ─────────────────────────────────────────────────────────
   const dispatchRpc = async (active: SyncClient<TRegistry>, op: RpcOp, args: unknown[]): Promise<unknown> => {
+    if (resettingReadCache && op !== "readCacheReady") throw new ReadCacheResetRefusedError("live-reads");
     // Guarded-read parser re-application (ADR-0032 decision 4). A guarded read compiled by the tab's
     // Drizzle-over-bridge arrives as the {@link GuardedQueryWireArgs} tuple `[sql, params?, { rowMode? }, use?]`:
     // the `parsers` map the pgwasm drizzle session normally passes could not cross the bridge (it is FUNCTIONS,
@@ -920,6 +926,35 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
         return active.desync(args[0] as TableKey);
       case "discardEphemeral":
         return active.discardEphemeral(args[0] as TableKey);
+      case "dropReadCache": {
+        if (resettingReadCache || liveSubs.size > 0 || pendingSubscribes.size > 0) {
+          throw new ReadCacheResetRefusedError("live-reads");
+        }
+        if (attachedPorts.size > 1) throw new ReadCacheResetRefusedError("peer-tabs");
+        resettingReadCache = true;
+        const generation = ++readCacheGeneration;
+        engineReadyFired = false;
+        readCacheResetTask = (async () => {
+          await liveManager?.dispose();
+          liveManager = null;
+          await active.dropReadCache();
+        })();
+        try {
+          await readCacheResetTask;
+        } finally {
+          readCacheResetTask = null;
+          resettingReadCache = false;
+          void active.readCacheReady().then(
+            () => {
+              if (generation === readCacheGeneration) engineReadyFired = true;
+            },
+            () => undefined,
+          );
+        }
+        return;
+      }
+      case "readCacheReady":
+        return active.readCacheReady();
       case "appendEvent":
         // The Event lane (ADR-0053 decision 2) in ONE round trip: validation (the registered zod schema +
         // the payload-size cap), the uuid/`occurredAtUs` stamps, and the durable Outbox insert all happen
@@ -1017,6 +1052,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
   const subKeyFor = (port: BridgePort, queryId: string): string => `${scopeForPort(port)}:${queryId}`;
 
   const handleSubscribe = (port: BridgePort, id: string | undefined, payload: SubscribePayload): Promise<void> => {
+    if (resettingReadCache) return Promise.reject(new ReadCacheResetRefusedError("live-reads"));
     // Register the in-flight subscribe SYNCHRONOUSLY (before the first await) so an `unsubscribe`/`detach`/
     // `close` arriving mid-await can mark it cancelled (ADR-0040 decision 1 — no subscription escapes teardown).
     const pending = { port, cancelled: false };
@@ -1348,6 +1384,16 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
         break;
       }
       case "attach": {
+        if (resettingReadCache) {
+          // A new tab must not inherit boot readiness while the cache has been emptied. Re-enter the
+          // normal attach only after the reset has restored schema and current group hydration.
+          void Promise.resolve(readCacheResetTask)
+            .catch(() => undefined)
+            .then(() => {
+              if (ports.has(port)) onPortMessage(port, data);
+            });
+          break;
+        }
         const attach = payload as AttachPayload;
         // Boot observability (ADR-0034): replay the pre-attach rail buffer (provision + any early lines) to
         // the FIRST attaching tab, so the front half of boot is no longer invisible. Snapshotted before this
@@ -1421,12 +1467,13 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
             // Track the engine's monotonic `ready` edge exactly once, so a LATER attach acked after the
             // initial sync landed can resolve its `ready` straight from the ack (ADR-0032 FIX 3).
             if (!engineReadyFired) {
+              const generation = readCacheGeneration;
               // ADR-0041: `ready` can now reject if the background write/sync tail fails after the client was
               // handed out; swallow that here so it is not an unhandled rejection (the failure surfaces to
               // tabs via the `milestone-error` broadcast / the stage-error ack fold instead).
-              void booted.ready.then(
+              void booted.readCacheReady().then(
                 () => {
-                  engineReadyFired = true;
+                  if (generation === readCacheGeneration) engineReadyFired = true;
                 },
                 () => undefined,
               );
@@ -1434,6 +1481,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
             // Ack AFTER the engine exists so the tab's subsequent traffic (rpc/subscribe) has a client to
             // hit; the ack fires AT `localReadReady` (Option B) and folds the current milestone set +
             // engine-ready edge for a late-joining tab (ADR-0041 / ADR-0032 FIX 3).
+            attachedPorts.add(port);
             postBridgeMessage(port, codec, "attach-ack", {
               alreadyBooted,
               ...(engineReadyFired ? { engineReady: true } : {}),
@@ -1542,6 +1590,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
 
   const detachPort = (port: BridgePort) => {
     ports.delete(port);
+    attachedPorts.delete(port);
     for (const [subKey, sub] of liveSubs) {
       if (sub.port === port) {
         // Non-blocking: the manager retains the teardown promise so `close()` awaits it (ADR-0040 decision 1).
@@ -1561,6 +1610,12 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
   const connect = (port: BridgePort, connection?: { placementQueriesHandled?: boolean }) => {
     ports.add(port);
     const listener = (event: { data: unknown }) => {
+      if (isDestroyQuery(event.data)) {
+        if (connection?.placementQueriesHandled !== true) {
+          port.postMessage({ [DESTROY_VERDICT_KEY]: { peers: attachedPorts.size } });
+        }
+        return;
+      }
       // A DIRECTLY-connected host IS the in-scope engine home, so it answers the placement query itself —
       // `electionRequired: false`, exactly what `bootstrapWorkerScope`'s meta listener reports for SW-direct.
       // This makes "every host answers the placement query" true on EVERY transport (including plain test
@@ -1703,6 +1758,9 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
  * type-detectable after the tab rebuilds it; `detail` only when structured.
  */
 function serializeError(error: unknown): BridgeErrorWire {
+  if (error instanceof ReadCacheResetRefusedError) {
+    return { message: error.message, name: error.name, detail: { reason: error.reason } };
+  }
   if (error instanceof ExecutionLimitMismatchError) {
     return { message: error.message, detail: executionLimitMismatchToWire(error) };
   }

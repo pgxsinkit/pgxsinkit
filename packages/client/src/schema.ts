@@ -1143,7 +1143,10 @@ function buildJournalSequenceName(journalTable: string) {
  * the synced tables at the current shape, and a re-sync refills them (ADR-0006). This is
  * the named drop primitive a returning-online upgrade uses after a clean drain.
  */
-export function buildDropReadCacheSql<TRegistry extends SyncTableRegistry>(registry: TRegistry): string {
+export function buildDropReadCacheSql<TRegistry extends SyncTableRegistry>(
+  registry: TRegistry,
+  options?: { restrict?: boolean },
+): string {
   const localSchema = getSyncRegistrySchema(registry);
   const statements: string[] = [];
 
@@ -1157,7 +1160,7 @@ export function buildDropReadCacheSql<TRegistry extends SyncTableRegistry>(regis
       statements.push(`DROP FUNCTION IF EXISTS ${projection.reconcileFunction}();`);
     }
 
-    statements.push(`DROP TABLE IF EXISTS ${projection.syncedTable} CASCADE;`);
+    statements.push(`DROP TABLE IF EXISTS ${projection.syncedTable} ${options?.restrict ? "RESTRICT" : "CASCADE"};`);
   }
 
   return `${statements.join("\n")}\n`;

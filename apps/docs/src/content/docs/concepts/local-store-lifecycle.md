@@ -24,6 +24,24 @@ overlay, and the mutation journal survive. This is the "my synced data looks wro
 path over" lever — nothing local-only is lost. It serialises through the same lifecycle slot as
 exports, so it can never interleave a running backup.
 
+On both client forms, `supportsReadCacheReset === true` identifies a coordinated reset. Unmount the
+components using live queries before calling it. A reset refuses with `ReadCacheResetRefusedError`
+while live reads remain (`reason: "live-reads"`), and an attached client also refuses while another
+tab holds the store (`reason: "peer-tabs"`). An unsubscribe still being registered may require a retry.
+
+The engine stops its old streams and awaits their applies, rebuilds the cache and clears its resume
+checkpoints in one transaction, then starts fresh streams. Caller-owned database objects that depend
+on a synced table cause the transaction to fail intact. Pending mutations, optimistic overlays, the
+Outbox, and unrelated local tables survive. Once the call resolves, mount fresh live queries so their
+hydration belongs to the replacement cache. Await `client.readCacheReady()` to observe the new eager
+and previously promoted groups catching up. Lazy groups stay dormant until referenced. `client.ready`
+continues to describe initial boot.
+
+Keep any application-level "cached data is complete" flag cleared throughout recovery, including
+across a reload, until `readCacheReady()` resolves. An empty cache during catch-up cannot establish
+that the server has no data. If the network is unavailable, catch-up remains pending and resumes
+when connectivity returns.
+
 ### `client.destroy()` — supervised destruction of a running store
 
 The attached client's own destroy: it first asks the worker for the attached-tab count and **refuses

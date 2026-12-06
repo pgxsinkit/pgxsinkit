@@ -10,8 +10,8 @@
 // lazy-group guard worker-side and Drizzle's own result mapping (relational/nested included) runs on the tab.
 // `ensureSynced` (async lazy-activation) is a plain RPC to the shared engine, and `isSynced` — a SYNCHRONOUS
 // peek, so never an RPC — is answered from the started-state snapshot the worker computes on its own client
-// and pushes (ADR-0059). The only members that stay unsupported are the genuinely tab-local ones — `pgwasm`
-// (no local store) and `dropReadCache` (an engine-wide cache rebuild) — each throwing a clear error saying why.
+// and pushes (ADR-0059). Cache resets run on the owned engine after the caller unmounts live reads.
+// Direct `pgwasm` access stays unsupported because the tab has no local store.
 
 import type {
   MutationDiagnostics,
@@ -46,6 +46,7 @@ import {
 } from "../index";
 import type { LocalStoreVersionEvent } from "../local-store";
 import { createOpfsEffects, isOpfsRootUnavailableError, type OpfsEffectsDeps } from "../opfs-effects";
+import { ReadCacheResetRefusedError } from "../read-cache-reset";
 import { committedStoreUnreachableFromWire } from "../store-boot";
 import { type DestructionEffects, runDestruction } from "../store-lifecycle";
 import {
@@ -601,6 +602,7 @@ const MUTATION_RPC_OPS: ReadonlySet<RpcOp> = new Set<RpcOp>([
   "discardQuarantined",
   "desync",
   "discardEphemeral",
+  "dropReadCache",
   // The Event lane's two write-capable ops (ADR-0053). `appendEvent` STAGES a durable row, so a lost
   // response is genuinely `"unknown"` — a blind repeat would stamp a FRESH `eventId` and append a second
   // event (the server's dedupe keys on the id we never learned). `flushEvents` settles verdicts into the
@@ -802,7 +804,7 @@ export interface AttachSyncClientOptions<TRegistry extends SyncTableRegistry> {
  * token after an app auth-state change, ADR-0032 decision 3). One-shot Drizzle reads
  * (`query`/`queryRow`/`queryRaw`/`queryRawRow`) and `ensureSynced` ARE proxied to the worker, and `isSynced`
  * is answered from the worker-pushed started-state snapshot (ADR-0059); the members that throw are the
- * structurally unproxiable ones — `pgwasm`, `dropReadCache`, and `drizzle.transaction()`.
+ * structurally unproxiable ones — `pgwasm` and `drizzle.transaction()`.
  */
 export type AttachedSyncClient<TRegistry extends SyncTableRegistry> = SyncClient<TRegistry> & {
   notifyAuthChanged: () => void;
@@ -1771,8 +1773,10 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   }
 
   /** Ask the SharedWorker how many tabs are attached (this one included) — the destroy peer-refusal gate. */
-  const queryDestroyPeers = (): Promise<number> =>
-    new Promise<number>((resolve, reject) => {
+  let peerCountQuery: Promise<number> | null = null;
+  const queryDestroyPeers = (): Promise<number> => {
+    if (peerCountQuery) return peerCountQuery;
+    const query = new Promise<number>((resolve, reject) => {
       const timeout = timers.setTimeout(() => {
         destroyVerdictResolver = undefined;
         reject(new Error("[pgxsinkit] destroy() timed out waiting for the SharedWorker peer-count verdict."));
@@ -1784,6 +1788,17 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
       };
       controlPort.postMessage({ [DESTROY_QUERY_KEY]: true });
     });
+    peerCountQuery = query;
+    void query.then(
+      () => {
+        peerCountQuery = null;
+      },
+      () => {
+        peerCountQuery = null;
+      },
+    );
+    return query;
+  };
 
   // ─── ADR-0049 D5: execution-limit OVERDUE-DISPATCH reporting (tab side) ────────────────────────────
   // When `executionLimit.maxDispatchMs` is set and this tab holds a per-tab pipe (elected engine), a dispatched
@@ -2228,7 +2243,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   const notSupported = (name: string) => (): never => {
     throw new Error(
       `[pgxsinkit] ${name} is not available on a worker-attached client: the tab holds no local pgwasm. ` +
-        `Direct store access (client.pgwasm) and store-lifecycle ops (destroy/dropReadCache) have no tab-local ` +
+        `Direct store access (client.pgwasm) has no tab-local ` +
         `implementation. One-shot Drizzle reads (query/queryRow/queryRaw/queryRawRow), lazy activation ` +
         `(ensureSynced), and the write API ARE proxied to the worker.`,
     );
@@ -2372,7 +2387,24 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
       const effects = options.createDestructionEffects?.(storePath) ?? createStoreDestructionEffects(storePath);
       await runStoreDestruction(effects);
     },
-    dropReadCache: notSupported("client.dropReadCache"),
+    supportsReadCacheReset: true,
+    readCacheReady: () => rpc<void>("readCacheReady", []),
+    dropReadCache: async () => {
+      if (detached) throw detachError();
+      if ((await queryDestroyPeers()) > 1) throw new ReadCacheResetRefusedError("peer-tabs");
+      const previousReadyGroups = [...readyGroups];
+      readyGroups.clear();
+      try {
+        await rpc<void>("dropReadCache", []);
+        // Every prior group promise belongs to the old cache generation. Live readers were unsubscribed
+        // before reset, and their replacements must consult the new worker generation's hydration.
+      } catch (error) {
+        if (error instanceof ReadCacheResetRefusedError) {
+          for (const key of previousReadyGroups) readyGroups.add(key);
+        }
+        throw error;
+      }
+    },
     // The Event lane (ADR-0053) over the bridge. `appendEvent` is ONE round trip — the validation, the
     // stamps, and the durable insert all run on the worker's engine, so both client forms share one
     // implementation and one Outbox; a refusal rebuilds tab-side as the same name-tagged error.
@@ -2929,6 +2961,10 @@ function deriveEngineWorkerFactory(swScriptUrl: string | undefined): (() => Elec
  * better still — it rebuilds the CLASS, so `instanceof` holds on the tab side too.
  */
 function rebuildError(error: RpcResultPayload["error"]): Error {
+  if (error?.name === "ReadCacheResetRefusedError" && error.detail && typeof error.detail === "object") {
+    const reason = (error.detail as { reason?: unknown }).reason;
+    if (reason === "peer-tabs" || reason === "live-reads") return new ReadCacheResetRefusedError(reason);
+  }
   if (error && "detail" in error) {
     const mismatch = executionLimitMismatchFromWire(error.detail);
     if (mismatch !== undefined) return mismatch;

@@ -305,6 +305,8 @@ export type RpcOp =
   | "discardQuarantined"
   | "desync"
   | "discardEphemeral"
+  | "dropReadCache"
+  | "readCacheReady"
   // The Event lane (ADR-0053 decision 2). `appendEvent` is ONE round trip carrying `[stream, payload]`: the
   // registered zod validation, the size cap, and the uuid/timestamp stamps all run WORKER-side on the shared
   // engine, so both client forms share one implementation and one Outbox. It rejects with the same typed

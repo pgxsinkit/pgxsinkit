@@ -152,8 +152,8 @@ on the tab, so results match the in-process client exactly. A bare awaited `clie
 guarded here, and `client.drizzle.transaction()` throws (no tab-local store). `ensureSynced` is proxied
 (additive, idempotent); `isSynced` — SYNCHRONOUS, so never an RPC — reads a snapshot the WORKER computes by calling its OWN `isSynced` per
 registry key, ack-folded and re-broadcast on change: identical to the in-process answer (promoted lazy groups and sync-disabled included),
-`false` before the first one, never catch-up completion (`groupReady`). Local `pgwasm` and `dropReadCache` are NOT proxied (no tab-local
-store; a cache rebuild is engine-wide). `destroy()` IS proxied through a tab-side supervisor: it refuses peers with `StoreDestroyRefusedError`, refuses owed journal
+`false` before the first one, never catch-up completion (`groupReady`). Local `pgwasm` is NOT proxied (no tab-local
+store). `dropReadCache()` is coordinated engine-wide (below). `destroy()` IS proxied through a tab-side supervisor: it refuses peers with `StoreDestroyRefusedError`, refuses owed journal
 rows unless `{ force: true }`, retires/closes the engine, then runs a resumable deletion. The lazy lifecycle
 methods ARE proxied, but the engine is SHARED: `desync(tableKey)` from one tab reverts the consistency group for
 EVERY attached tab (the footgun). For an ephemeral delivery window use `discardEphemeral(tableKey)` instead —
@@ -321,7 +321,7 @@ under a FRESH path and destroy the obsolete one in the background — never dele
 **Resetting and deleting stores (ADR-0050).** Four non-interchangeable levers, picked by what you keep and
 whether the store is running:
 
-- `client.dropReadCache()` — keep the store, drop synced rows, resync in place (overlay + journal survive).
+- `client.dropReadCache()` — coordinated read-cache/checkpoint rebuild, preserving overlay, journal, Outbox and unrelated local tables. Require `supportsReadCacheReset === true`; unmount live reads first (typed refusal `ReadCacheResetRefusedError.reason` = `"live-reads"` / `"peer-tabs"`), remount after success, and persist cached-completeness=false until the NEW generation’s `readCacheReady()` resolves. `ready` remains initial boot. [Reset details](https://pgxsinkit.github.io/concepts/local-store-lifecycle/).
 - `client.destroy()` — delete a RUNNING store from an attached client: peer-count checked
   (`StoreDestroyRefusedError`), owed-journal checked (refused unless `force`), teardown-acked before deletion.
 - `destroyStoreArtifacts(storePath)` — delete a NOT-running store by path: OPFS directory + commitment

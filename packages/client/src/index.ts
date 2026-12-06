@@ -31,6 +31,7 @@ import {
   type PostgresBuild,
   type QueryOptions,
   type Results,
+  type Transaction,
 } from "@pgxsinkit/pgwasm";
 import { cBuild } from "@pgxsinkit/pgwasm-c";
 import type { PgwasmDatabase } from "@pgxsinkit/pgwasm/drizzle";
@@ -86,6 +87,7 @@ import {
 } from "./mutation";
 import { createMutationsApi, type MutationsApi } from "./mutations-api";
 import { createOpfsEffects, type OpfsEffectsDeps } from "./opfs-effects";
+import { ReadCacheResetRefusedError } from "./read-cache-reset";
 import {
   buildDataExportCloneCleanupSql,
   buildDataExportEnumHeaderSql,
@@ -172,6 +174,7 @@ export {
   type StoreExportResult,
 } from "./export-store";
 export { createLifecycleSlot, LifecycleBusyError, type LifecycleSlot } from "./lifecycle-slot";
+export { ReadCacheResetRefusedError } from "./read-cache-reset";
 // The Event lane's client half (ADR-0053). The runtime/driver factories are exported alongside the types
 // because the lane is composable the same way the mutation runtime is (the harness and tests drive them
 // directly); app code reaches it through `client.appendEvent` / `onOutboxStatus` / `onEventLaneReport`.
@@ -1566,13 +1569,19 @@ export interface SyncClient<TRegistry extends SyncTableRegistry> {
   /**
    * Drop and rebuild the reconstructible synced read cache, preserving the overlay, the
    * mutation journal, and the Outbox (ADR-0006; ADR-0053 decision 8 — the Outbox is not read cache, so this
-   * never touches it). The next sync refills it. Use to recover from a corrupt or
+   * never touches it). Unsubscribe live reads before calling, then subscribe again after it resolves.
+   * Attached clients refuse while peer tabs are attached. The read path restarts with new checkpoints
+   * and group readiness; await `readCacheReady()` for eager/promoted catch-up. Use to recover from a corrupt or
    * stale read cache without losing un-flushed writes. Runs under the single lifecycle slot
    * (ADR-0035 decision 4) — it drops and rebuilds the synced tables, so an export must not capture a
    * half-rebuilt cache; a concurrent export (or `destroy`/`discardEphemeral`) rejects with a
    * {@link LifecycleBusyError}.
    */
   dropReadCache: () => Promise<void>;
+  /** Present on clients supporting a coordinated reset. Unsubscribe live reads before resetting. */
+  readonly supportsReadCacheReset?: true;
+  /** Await the current read-cache generation's eager/promoted catch-up, without activating lazy groups. */
+  readCacheReady: () => Promise<void>;
   /**
    * Append one client event to the **Outbox** (ADR-0053 decision 2) — the Event lane's entry point, and the
    * only way an app produces an event. Fire-and-forget by design: nothing echoes back, nothing is overlaid,
@@ -2101,6 +2110,12 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
     resolveReady = resolve;
     rejectReady = reject;
   });
+  let readCacheReady = ready;
+  let resolveReadCacheReady = resolveReady;
+  let rejectReadCacheReady = rejectReady;
+  let resettingReadCache = false;
+  let pendingLiveReads = 0;
+  let cacheResetSettled: Promise<void> | null = null;
 
   // Staged boot readiness (ADR-0041). Three monotonic, idempotent stages resolved as the boot crosses them:
   //   - `localReadReady`: local-read core done (schema + registry reconcile + drizzle facade) — zero network.
@@ -2519,8 +2534,11 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
    * The single place the read path is started. Everything above it — status, readiness, the boot
    * report, the activation replay — is written against {@link SyncGroupsRuntime}.
    */
-  const startSyncRuntime = (promotedGroups: ReadonlySet<string>): Promise<SyncGroupsRuntime> =>
-    startCircuitsSync(pgwasm, {
+  const startSyncRuntime = (promotedGroups: ReadonlySet<string>): Promise<SyncGroupsRuntime> => {
+    // Each runtime completes its own cache generation. A last old commit while reset drains must
+    // never resolve the replacement cache's promise before its snapshot has even started.
+    const finishReadCache = resolveReadCacheReady;
+    return startCircuitsSync(pgwasm, {
       registry: options.registry,
       controlPlaneUrl: readTransport.controlPlaneUrl,
       streamBaseUrl: readTransport.streamBaseUrl,
@@ -2541,6 +2559,7 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
         syncDebug("boot client ready");
         finalizeBootReport();
         resolveReady();
+        finishReadCache();
         armReadSilenceWatchdog();
       },
       onGroupReady: (groupKey: string) => {
@@ -2617,6 +2636,7 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
         void writeLazyGroupActivation(pgwasm, options.registry, groupKey);
       },
     });
+  };
 
   if (!options.pgwasmInstance) {
     if (options.prepareLocalDbBeforeSchema) {
@@ -2838,6 +2858,7 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
     const disposedError = new ClientDisposedError();
     rejectWriteReady(disposedError);
     rejectReady(disposedError);
+    rejectReadCacheReady(disposedError);
     resolveSyncWired();
     await bootSettled.catch(() => undefined);
   };
@@ -3086,6 +3107,7 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
 
   // ─── Lazy-relation activation + the declared-safe query facade (ADR-0021) ──────────────────────
   const ensureSynced: SyncClient<TRegistry>["ensureSynced"] = async (keys) => {
+    if (resettingReadCache) throw new ReadCacheResetRefusedError("live-reads");
     if (keys.length === 0) return;
     // Sync PENDING (ADR-0041 Option B window): `sync` is not yet wired but the boot IS syncing. Record the
     // keys in the shared buffer AND await `syncWired` — the tail replays the buffer and STARTS the groups
@@ -3418,10 +3440,12 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
   // bounded zero-subscriber keep-alive (`options.liveQueries`), and awaited teardown (decision 1 — `dispose()`
   // settles every un-awaited unsubscribe before `pgwasm.close()`, subsuming the old pending-teardowns set).
   // It cannot dedup across tabs (that is the worker's job) but keeps the contract identical across both forms.
-  const liveManager: LiveQueryManager = createLiveQueryManager({
-    live: pgwasm.live,
-    ...(options.liveQueries ? { policy: options.liveQueries } : {}),
-  });
+  const makeLiveManager = (): LiveQueryManager =>
+    createLiveQueryManager({
+      live: pgwasm.live,
+      ...(options.liveQueries ? { policy: options.liveQueries } : {}),
+    });
+  let liveManager = makeLiveManager();
 
   const client: SyncClient<TRegistry> = {
     drizzle: drizzleDb,
@@ -3457,6 +3481,7 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       // and await its settlement — so no shape stream is left running and nothing execs against the closing
       // pgwasm. Any sync the tail started before disposal is now in `sync` for the unsubscribe below.
       await quiesceTailForTeardown();
+      await cacheResetSettled?.catch(() => undefined);
       // Await any in-flight convergence pass before closing pgwasm, so a pass never queries a
       // closed handle. The Event-lane flush pass is awaited on the same rule, for the same reason.
       await convergenceDriver?.stop();
@@ -3552,27 +3577,104 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       // ADR-0041 (SHOULD-FIX 5): the drop+rebuild resets subscriptions and rewrites the read cache, so it must
       // not race the background tail's sync start / subscription reset. Gate on `bootSettled` first.
       await bootSettled;
-      return (
+      const task =
         // Under the SAME lifecycle slot as the exports (ADR-0035 decision 4). WHY dropReadCache is slotted and
         // not just destroy/discardEphemeral: it DROPS and rebuilds the synced read-cache tables, so an export
         // racing it would capture a half-rebuilt cache in the artefact (some tables dropped, some re-created,
         // none re-streamed yet). The slot makes the drop+rebuild atomic against any concurrent export.
         lifecycleSlot.run("dropReadCache", async () => {
-          await pgwasm.exec(buildDropReadCacheSql(options.registry));
-          await pgwasm.exec(generateLocalSchemaSql(options.registry));
-          // A full durable-schema exec re-stamps the durable-schema fingerprint (slice 3): exec and stamp
-          // travel together so the next boot's fast path can trust the rebuilt cache's fingerprint.
-          await writeStoredLocalSchemaFingerprint(
-            pgwasm,
-            options.registry,
-            computeLocalSchemaFingerprint(options.registry),
-          );
-          // Reset the read-path subscriptions so the rebuilt synced tables re-stream from scratch
-          // rather than the bookkeeping believing they are already caught up (ADR-0006).
-          await resetSubscriptionsIfRequested(pgwasm, allGroupSubscriptionKeys(options.registry));
-        })
-      );
+          if (disposed) throw new ClientDisposedError();
+          if (pendingLiveReads > 0 || liveManager.snapshot().some((entry) => entry.subscriberCount > 0)) {
+            throw new ReadCacheResetRefusedError("live-reads");
+          }
+          resettingReadCache = true;
+          const previousSync = sync;
+          const previousReadCacheReady = readCacheReady;
+          const previousResolveReadCacheReady = resolveReadCacheReady;
+          const previousRejectReadCacheReady = rejectReadCacheReady;
+          let promotedGroups: ReadonlySet<string> = new Set();
+          let readerStopped = false;
+          let cacheCommitted = false;
+          let readerRestored = false;
+          readCacheReady = new Promise<void>((resolve, reject) => {
+            resolveReadCacheReady = resolve;
+            rejectReadCacheReady = reject;
+          });
+          void readCacheReady.catch(() => undefined);
+          try {
+            promotedGroups = await readActivatedLazyGroups(pgwasm, options.registry);
+            readerStopped = true;
+            await previousSync?.stopAndDrain();
+            clearReadSilenceWatchdog();
+            await liveManager.dispose();
+            liveManager = makeLiveManager();
+            sync = null;
+            initialSyncCompleted = false;
+            status.groups = {};
+            status.phase = syncEnabled ? "syncing" : "ready";
+            delete status.lastError;
+            degradedReason = null;
+            options.onStatusChange?.(status);
+            await pgwasm.transaction(async (tx) => {
+              await tx.exec(buildDropReadCacheSql(options.registry, { restrict: true }));
+              await tx.exec(generateLocalSchemaSql(options.registry));
+              // A full durable-schema exec re-stamps the durable-schema fingerprint (slice 3): exec and stamp
+              // travel together so the next boot's fast path can trust the rebuilt cache's fingerprint.
+              await writeStoredLocalSchemaFingerprint(
+                tx,
+                options.registry,
+                computeLocalSchemaFingerprint(options.registry),
+              );
+              // Reset the read-path subscriptions so the rebuilt synced tables re-stream from scratch
+              // rather than the bookkeeping believing they are already caught up (ADR-0006).
+              await resetSubscriptionsIfRequested(tx, allGroupSubscriptionKeys(options.registry));
+            });
+            cacheCommitted = true;
+            if (disposed) throw new ClientDisposedError();
+            if (syncEnabled) sync = await startSyncRuntime(promotedGroups);
+            else resolveReadCacheReady();
+            if (disposed) {
+              sync?.unsubscribe();
+              throw new ClientDisposedError();
+            }
+          } catch (error) {
+            if (!readerStopped) {
+              rejectReadCacheReady(error);
+              readCacheReady = previousReadCacheReady;
+              resolveReadCacheReady = previousResolveReadCacheReady;
+              rejectReadCacheReady = previousRejectReadCacheReady;
+              throw error;
+            }
+            // A failed transaction restored the original tables and checkpoints. Resume that read path
+            // so refusing a caller-owned dependency never strands a previously healthy store offline.
+            if (readerStopped && !cacheCommitted && syncEnabled && !disposed) {
+              try {
+                sync = await startSyncRuntime(promotedGroups);
+                readerRestored = true;
+              } catch {
+                sync = null;
+              }
+            }
+            if (!readerRestored) {
+              status.phase = "degraded";
+              status.lastError = describeErrorChain(error);
+              options.onStatusChange?.(status);
+              rejectReadCacheReady(error);
+            }
+            throw error;
+          } finally {
+            resettingReadCache = false;
+          }
+        });
+      cacheResetSettled ??= task;
+      try {
+        await task;
+      } finally {
+        if (cacheResetSettled === task) cacheResetSettled = null;
+      }
     },
+    supportsReadCacheReset: true,
+    readCacheReady: () => readCacheReady,
     // The Event lane (ADR-0053). An append touches only the Outbox — no journal, no overlay, no recovery
     // pass — so it gates on `localReadReady` (the store is open and its durable schema, Outbox included, is
     // provisioned), NOT on `writeReady`. That is deliberate: an app that instruments its very first paint
@@ -3703,66 +3805,72 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
     // identity across diffs (a bonus the raw `results.rows` path did not give). Keyless (no `pkColumns`)
     // exactly as the inline seam was: pgwasm's `live.query` + the manager's value-identity diff.
     subscribeLiveRows: async ({ sql, params, fields, use, keepAliveMs }, onRows) => {
-      // Read gate (ADR-0041): do not register a live query before the local-read core has finished (a
-      // settled-promise await on the steady-state client — cheap, and stage-2-safe).
-      await localReadReady;
-      // Render the query safe to materialise: a JOIN with same-named columns fails `live.query`'s
-      // temp-view creation (`column "title" specified more than once`) unless every output column has a
-      // unique alias. No `fields` → SQL unchanged (the default name-keyed row shape). The wrap stays
-      // caller-side (ADR-0040 decision 3): the manager receives POST-WRAP SQL.
-      const materialSql = wrapLiveQueryForMaterialization(sql, fields);
-      // Keyless materializer (matches the inline seam, which never passed pkColumns): initial rows seed it;
-      // each diff folds into a fresh ordered array whose unchanged rows keep their object identity.
-      const materializer = new LiveRowsMaterializer<Record<string, unknown>>(undefined);
-      const subscription = await liveManager.subscribe(
-        { materialSql, params: params as unknown[] },
-        {
-          // The initial snapshot is returned via `initialRows`, NOT `onRows` (which fires on CHANGES only) —
-          // so `deliverInitial` just seeds the materializer; `initialRows` is read from it below.
-          deliverInitial: (rows) => {
-            materializer.seed(rows);
+      if (resettingReadCache) throw new ReadCacheResetRefusedError("live-reads");
+      pendingLiveReads += 1;
+      try {
+        // Read gate (ADR-0041): do not register a live query before the local-read core has finished (a
+        // settled-promise await on the steady-state client — cheap, and stage-2-safe).
+        await localReadReady;
+        // Render the query safe to materialise: a JOIN with same-named columns fails `live.query`'s
+        // temp-view creation (`column "title" specified more than once`) unless every output column has a
+        // unique alias. No `fields` → SQL unchanged (the default name-keyed row shape). The wrap stays
+        // caller-side (ADR-0040 decision 3): the manager receives POST-WRAP SQL.
+        const materialSql = wrapLiveQueryForMaterialization(sql, fields);
+        // Keyless materializer (matches the inline seam, which never passed pkColumns): initial rows seed it;
+        // each diff folds into a fresh ordered array whose unchanged rows keep their object identity.
+        const materializer = new LiveRowsMaterializer<Record<string, unknown>>(undefined);
+        const subscription = await liveManager.subscribe(
+          { materialSql, params: params as unknown[] },
+          {
+            // The initial snapshot is returned via `initialRows`, NOT `onRows` (which fires on CHANGES only) —
+            // so `deliverInitial` just seeds the materializer; `initialRows` is read from it below.
+            deliverInitial: (rows) => {
+              materializer.seed(rows);
+            },
+            deliverDiff: (diff) => {
+              onRows(materializer.apply(diff) as never);
+            },
           },
-          deliverDiff: (diff) => {
-            onRows(materializer.apply(diff) as never);
+          keepAliveMs != null ? { keepAliveMs } : undefined,
+        );
+        // Seeded synchronously by `deliverInitial` during `subscribe` above.
+        const initialRows = materializer.current();
+        let unsubscribed = false;
+        // The query's lazy relations (guard scan ∪ `use`; the caller's `prepareQuery` already activated them)
+        // are surfaced as `lazyTables` for observability — the relations held out of the eager boot set.
+        const lazySet = new Set<string>(use ?? []);
+        for (const key of findReferencedLazyKeysInSql(sql, lazyGuardIndex)) lazySet.add(key);
+        const lazyTables = [...lazySet];
+        // Hydration spans EVERY referenced consistency group (eager AND lazy): the tables whose group is not
+        // yet caught up at subscribe time. Empty (steady state / sync disabled) → NO `hydrated` promise, so a
+        // post-boot subscription pays no extra refresh (exactly today's eager-only behaviour). Otherwise build
+        // `hydrated` with rows-before-signal ordering: await the pending groups' catch-up, refresh the live
+        // query (the manager's coalesced refresh; its listener delivers the caught-up rows as a diff → onRows,
+        // synchronously inside the refresh), THEN resolve — so a UI flipping out of its loading state on this
+        // promise can never flash a false empty.
+        const hydratingTables = hydratingTablesFor({ sql, ...(use ? { use } : {}) });
+        const hydrated =
+          hydratingTables.length > 0
+            ? Promise.all(hydratingTables.map((table) => groupReadyForTable(table as SyncTableName<TRegistry>)))
+                .then(async () => {
+                  if (!unsubscribed) await subscription.refresh();
+                })
+                .catch(() => undefined)
+            : undefined;
+        return {
+          initialRows: initialRows as never,
+          unsubscribe: () => {
+            unsubscribed = true;
+            // Non-blocking for the caller; the manager retains the teardown promise so `dispose()` (called by
+            // `stop()`/`destroy()`) awaits it before closing pgwasm (ADR-0040 decision 1 — the close race).
+            void subscription.unsubscribe();
           },
-        },
-        keepAliveMs != null ? { keepAliveMs } : undefined,
-      );
-      // Seeded synchronously by `deliverInitial` during `subscribe` above.
-      const initialRows = materializer.current();
-      let unsubscribed = false;
-      // The query's lazy relations (guard scan ∪ `use`; the caller's `prepareQuery` already activated them)
-      // are surfaced as `lazyTables` for observability — the relations held out of the eager boot set.
-      const lazySet = new Set<string>(use ?? []);
-      for (const key of findReferencedLazyKeysInSql(sql, lazyGuardIndex)) lazySet.add(key);
-      const lazyTables = [...lazySet];
-      // Hydration spans EVERY referenced consistency group (eager AND lazy): the tables whose group is not
-      // yet caught up at subscribe time. Empty (steady state / sync disabled) → NO `hydrated` promise, so a
-      // post-boot subscription pays no extra refresh (exactly today's eager-only behaviour). Otherwise build
-      // `hydrated` with rows-before-signal ordering: await the pending groups' catch-up, refresh the live
-      // query (the manager's coalesced refresh; its listener delivers the caught-up rows as a diff → onRows,
-      // synchronously inside the refresh), THEN resolve — so a UI flipping out of its loading state on this
-      // promise can never flash a false empty.
-      const hydratingTables = hydratingTablesFor({ sql, ...(use ? { use } : {}) });
-      const hydrated =
-        hydratingTables.length > 0
-          ? Promise.all(hydratingTables.map((table) => groupReadyForTable(table as SyncTableName<TRegistry>)))
-              .then(async () => {
-                if (!unsubscribed) await subscription.refresh();
-              })
-              .catch(() => undefined)
-          : undefined;
-      return {
-        initialRows: initialRows as never,
-        unsubscribe: () => {
-          unsubscribed = true;
-          // Non-blocking for the caller; the manager retains the teardown promise so `dispose()` (called by
-          // `stop()`/`destroy()`) awaits it before closing pgwasm (ADR-0040 decision 1 — the close race).
-          void subscription.unsubscribe();
-        },
-        ...(lazyTables.length > 0 ? { lazyTables } : {}),
-        ...(hydrated ? { hydrated } : {}),
-      };
+          ...(lazyTables.length > 0 ? { lazyTables } : {}),
+          ...(hydrated ? { hydrated } : {}),
+        };
+      } finally {
+        pendingLiveReads -= 1;
+      }
     },
     // Boot observability (ADR-0034): the finalized report (null before initial sync completes / after an
     // early stop). Resolves from the builder-owned ref this client holds — no round trip in-process.
@@ -3925,7 +4033,7 @@ function allGroupSubscriptionKeys<TRegistry extends SyncTableRegistry>(registry:
   return [...new Set(keys)];
 }
 
-async function resetSubscriptionsIfRequested(pgwasm: PgwasmClient, keys: string[] | undefined) {
+async function resetSubscriptionsIfRequested(pgwasm: PgwasmClient | Transaction, keys: string[] | undefined) {
   if (!keys || keys.length === 0) {
     return;
   }

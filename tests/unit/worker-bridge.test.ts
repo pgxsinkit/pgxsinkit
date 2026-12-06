@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 // bridge (initial snapshot → diff-only updates, tab-side identity preservation, unsubscribe), and event
 // fanout to two ports.
 
+import { sql } from "drizzle-orm";
 import { bigint, boolean, integer, jsonb, pgTable, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core";
 
 import {
@@ -32,6 +33,7 @@ import {
   isBridgeEnvelope,
   type PgwasmClient,
   provisionSyncWorker,
+  ReadCacheResetRefusedError,
   type SyncWorkerHost,
 } from "../../packages/client/src/index";
 import { memoryStoreForTests, testStoreAcknowledgment } from "../../packages/client/src/testing";
@@ -787,6 +789,79 @@ describe("desync / discardEphemeral RPC round trip (ADR-0021 + ADR-0032 S2)", ()
       message = (error as Error).message;
     }
     expect(message).toContain("discardEphemeral");
+  });
+});
+
+describe("read cache reset over the worker bridge", () => {
+  it("rebuilds synced tables while retaining pending writes and usable replacement live reads", async () => {
+    const host = await makeHost();
+    const { client } = await attach(host);
+    await client.ready;
+    expect(client.supportsReadCacheReset).toBe(true);
+    const id = "a0000000-0000-0000-0000-000000000007";
+    await client.tables.todos.create({ id, title: "Keep my pending edit", done: false });
+    const archive = getSyncedLocalTable(todosRegistry, "archive");
+    const insert = client.drizzle.insert(archive).values({ id, label: "Discard cached row" }).toSQL();
+    await client.rawQuery(insert.sql, insert.params);
+    const before = (await client.diagnostics()).mutation.pendingCount;
+
+    await client.dropReadCache();
+    await client.readCacheReady();
+
+    expect((await client.diagnostics()).mutation.pendingCount).toBe(before);
+    expect(await client.query(({ drizzle }) => drizzle.select().from(archive))).toEqual([]);
+    const builder = client.drizzle.select({ id: readModel.id, title: readModel.title }).from(readModel);
+    const query = builder.toSQL();
+    const sub = await client.subscribeLiveRows(query, () => undefined);
+    expect(sub.initialRows).toEqual([{ id, title: "Keep my pending edit" }]);
+    sub.unsubscribe();
+  });
+
+  it("refuses active live reads before changing the store and permits retry after unsubscribe", async () => {
+    const host = await makeHost();
+    const { client } = await attach(host);
+    await client.ready;
+    const builder = client.drizzle.select({ id: readModel.id }).from(readModel);
+    const sub = await client.subscribeLiveRows(builder.toSQL(), () => undefined);
+    const refused = await client.dropReadCache().catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ReadCacheResetRefusedError);
+    expect((refused as ReadCacheResetRefusedError).reason).toBe("live-reads");
+    sub.unsubscribe();
+    await client.dropReadCache();
+  });
+
+  it("refuses while another tab is attached", async () => {
+    const host = await makeHost();
+    const { client } = await attach(host);
+    const peer = await attach(host);
+    await client.ready;
+    const refused = await client.dropReadCache().catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ReadCacheResetRefusedError);
+    expect((refused as ReadCacheResetRefusedError).reason).toBe("peer-tabs");
+    await peer.client.stop();
+    await client.dropReadCache();
+  });
+
+  it("rolls back a dependent-view refusal and permits a later reset", async () => {
+    const host = await makeHost();
+    const { client } = await attach(host);
+    await client.ready;
+    const archive = getSyncedLocalTable(todosRegistry, "archive");
+    const id = "a0000000-0000-0000-0000-000000000008";
+    const insert = client.drizzle.insert(archive).values({ id, label: "Keep on refusal" }).toSQL();
+    await client.rawQuery(insert.sql, insert.params);
+    // Tier ②: Drizzle has no CREATE/DROP VIEW executor builder. Identifiers and table objects stay typed.
+    await client.drizzle.execute(
+      sql`CREATE VIEW ${sql.identifier("consumer_archive")} AS SELECT ${archive.id} FROM ${archive}`,
+    );
+    const refused = await client.dropReadCache().catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+    expect(await client.query(({ drizzle }) => drizzle.select().from(archive))).toEqual([
+      { id, label: "Keep on refusal" },
+    ]);
+    await client.drizzle.execute(sql`DROP VIEW ${sql.identifier("consumer_archive")}`);
+    await client.dropReadCache();
+    expect(await client.query(({ drizzle }) => drizzle.select().from(archive))).toEqual([]);
   });
 });
 
