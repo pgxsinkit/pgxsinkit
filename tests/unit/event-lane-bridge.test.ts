@@ -157,14 +157,14 @@ describe("the observation surfaces over the bridge (ADR-0053 decision 2)", () =>
     // One tab's append is the OTHER tab's transition: the Outbox is engine-wide.
     await tabA.appendEvent("board_issue_viewed", { issueId: ISSUE });
     await tick();
-    expect(seenA.at(-1)).toEqual({ empty: false });
-    expect(seenB.at(-1)).toEqual({ empty: false });
+    expect(seenA.at(-1)).toEqual({ empty: false, oldestPendingAt: expect.any(Number) });
+    expect(seenB.at(-1)).toEqual(seenA.at(-1));
 
     // A tab subscribing AFTER the last transition has no broadcast to fold — it pulls the current state.
     const late: OutboxStatus[] = [];
     tabB.onOutboxStatus((status) => late.push(status));
     await tick();
-    expect(late).toEqual([{ empty: false }]);
+    expect(late).toEqual([seenA.at(-1)!]);
   });
 
   it("delivers the flush report to subscribed tabs", async () => {
@@ -214,7 +214,7 @@ describe("the observation surfaces over the bridge (ADR-0053 decision 2)", () =>
     // The attached `destroy()` refuses on exactly this field, riding the SAME diagnostics round trip it
     // already takes for the owed-mutations check (the destroy sequence itself — peer verdict, teardown
     // handshake, destruction effects — is exercised in `destroy-supervision.test.ts`).
-    expect((await client.diagnostics()).outbox).toEqual({ empty: false });
+    expect((await client.diagnostics()).outbox).toEqual({ empty: false, oldestPendingAt: expect.any(Number) });
   });
 
   it("reports a LEDGER-retained row as empty on `diagnostics`, so it cannot block the attached destroy", async () => {

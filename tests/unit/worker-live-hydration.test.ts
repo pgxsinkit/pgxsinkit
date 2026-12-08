@@ -71,10 +71,17 @@ function holdGroupReady(groupKey: string): () => void {
 // Fire `onInitialSync` so the worker's engine reaches phase "ready" (the tab awaits `client.ready`), while
 // a held group's `groupReady`/`isGroupReady` stay pending — decoupling boot readiness from a group still
 // catching up, exactly what the hydration signal must observe.
-const startCircuitsSyncMock = mock(async (_pg: unknown, opts: { onInitialSync?: () => void }) => {
+type SyncCallbacks = {
+  onInitialSync?: () => void;
+  onSyncActivity?: () => void;
+  onSubscribeError?: (error: Error) => void;
+  onSyncError?: (error: Error, failureKind?: "local-database") => void;
+};
+const startCircuitsSyncMock = mock(async (_pg: unknown, opts: SyncCallbacks) => {
   opts.onInitialSync?.();
   return {
     unsubscribe: () => undefined,
+    stopAndDrain: async () => undefined,
     tables: {},
     ensureGroupStarted: async () => undefined,
     stopGroup: () => undefined,
@@ -98,6 +105,8 @@ describe("worker-bridge live-rows hydration across eager + lazy groups (ADR-0021
         refreshArrayTypes: async () => undefined,
         close: async () => undefined,
         query: async () => ({ rows: [] }),
+        transaction: async (run: (tx: { exec: (sql: string) => Promise<void> }) => Promise<void>) =>
+          run({ exec: async () => undefined }),
         live: fakeLive,
       }),
     }));
@@ -213,6 +222,59 @@ describe("worker-bridge live-rows hydration across eager + lazy groups (ADR-0021
     await client.ready;
     return { host, client };
   }
+
+  it("fans out read contacts and failure kinds, clears recovered snapshots and ignores a replaced runtime", async () => {
+    const { host, client } = await bootWorkerAndAttach();
+    const { attachSyncClient } = await import("../../packages/client/src/index");
+    const channel = new MessageChannel();
+    channels.push(channel);
+    host.connect(channel.port1 as unknown as never);
+    const peer = await attachSyncClient({
+      registry: workerRegistry,
+      port: channel.port2 as unknown as never,
+      getToken: async () => ({ accessToken: "t", expiresAt: Date.now() + 3_600_000 }),
+    });
+    await peer.ready;
+    expect(client.status.lastReadAt).toBeNull();
+    const firstStartedAt = client.status.readStartedAt!;
+    expect(firstStartedAt).toBeGreaterThan(0);
+    const oldRuntime = startCircuitsSyncMock.mock.calls.at(-1)![1];
+    oldRuntime.onSyncActivity?.();
+    oldRuntime.onSubscribeError?.(new Error("stream down"));
+    await tick();
+    expect(client.status.lastReadAt).toBeGreaterThan(0);
+    expect(peer.status.lastReadAt).toBe(client.status.lastReadAt);
+    expect(client.status.failureKind).toBe("transport");
+    expect(peer.status.failureKind).toBe("transport");
+
+    oldRuntime.onSyncActivity?.();
+    await tick();
+    for (const tab of [client, peer]) {
+      expect(tab.status.phase).toBe("ready");
+      expect(tab.status.failureKind).toBeUndefined();
+      expect(tab.status.lastError).toBeUndefined();
+    }
+
+    oldRuntime.onSyncError?.(new Error("apply failed"), "local-database");
+    await tick();
+    expect(peer.status.failureKind).toBe("local-database");
+    await peer.stop();
+    await client.dropReadCache();
+    await tick();
+    expect(client.status.lastReadAt).toBeNull();
+    expect(client.status.readStartedAt).toBeGreaterThan(firstStartedAt);
+    expect(client.status.failureKind).toBeUndefined();
+    oldRuntime.onSyncActivity?.();
+    oldRuntime.onSyncError?.(new Error("retired apply failed"), "local-database");
+    await tick();
+    expect(client.status.lastReadAt).toBeNull();
+    expect(client.status.failureKind).toBeUndefined();
+
+    startCircuitsSyncMock.mock.calls.at(-1)![1].onSyncActivity?.();
+    await tick();
+    expect(client.status.lastReadAt).toBeGreaterThan(0);
+    await host.close();
+  });
 
   it("carries `hydratingTables` for a not-ready EAGER group and settles `hydrated` after the caught-up diff", async () => {
     const release = holdGroupReady("profile-shape"); // eager group still catching up

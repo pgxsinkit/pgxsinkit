@@ -131,7 +131,7 @@ export interface CircuitsGroupSyncOptions {
   /** Fired the first time every eager/promoted group has caught up. */
   onInitialSync?: () => void;
   onGroupReady?: (groupKey: string) => void;
-  onSyncError?: (error: Error) => void;
+  onSyncError?: (error: Error, failureKind?: "local-database") => void;
   onSyncActivity?: () => void;
   /** Called when a durable lazy group is activated on demand, so the next boot can promote it. */
   onLazyActivated?: (groupKey: string) => void;

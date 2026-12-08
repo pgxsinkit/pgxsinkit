@@ -1218,6 +1218,10 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
       case "status": {
         Object.assign(status, event.status);
         if (event.status.groups === undefined) delete status.groups;
+        if (event.status.lastError === undefined) delete status.lastError;
+        if (event.status.lastReadAt === undefined) delete status.lastReadAt;
+        if (event.status.readStartedAt === undefined) delete status.readStartedAt;
+        if (event.status.failureKind === undefined) delete status.failureKind;
         // A full snapshot also clears readiness when a lazy group has been reverted.
         readyGroups.clear();
         for (const [groupKey, ready] of Object.entries(event.status.groups ?? {})) {

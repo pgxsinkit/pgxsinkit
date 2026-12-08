@@ -1,5 +1,14 @@
 # Testing Strategy
 
+Sync health reporting is covered by the client sync-reset, worker live-hydration, mutation-summary,
+circuits sync-engine and Event-lane unit suites. They exercise real read-contact timestamps, bounded
+contact-status broadcasts, replacement-cache generation guards, typed local-commit versus remote-engine
+failure classification, worker snapshot clearing and replay, persisted mutation enqueue ages, and the
+first pending Event timestamp as a partial drain advances it. These are additive status fields and
+aggregate projections over existing local columns, with no persisted schema change.
+Error-chain tests verify typed OPFS/metadata storage failures while leaving ordinary closure and broker
+transport failures unclassified.
+
 ## Unit tests
 
 Unit tests must stay fast and deterministic. They cover:

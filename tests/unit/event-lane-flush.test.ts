@@ -540,7 +540,7 @@ describe("the acked ledger (ADR-0060)", () => {
     // `{ empty }` means "nothing awaits a server VERDICT" — this row has had its verdict, so the lane is
     // drained even though the row is still there. Anything else would keep a destroy refused and a "pending
     // events" indicator lit for the whole retention.
-    expect(seen).toEqual([{ empty: true }, { empty: false }, { empty: true }]);
+    expect(seen).toEqual([{ empty: true }, { empty: false, oldestPendingAt: clock.now() }, { empty: true }]);
     expect(await runtime.outboxStatus()).toEqual({ empty: true });
 
     // ...and a later pass never re-posts it: a second delivery the `eventId` dedupe would have to absorb is
@@ -746,7 +746,7 @@ describe("retry classes (ADR-0053 decision 4 — two classes, no cap, no quarant
 
 describe("the drain signal (ADR-0053 decision 2)", () => {
   it("delivers the CURRENT state on subscribe, then only on empty ↔ non-empty transitions", async () => {
-    const { runtime } = await makeLane();
+    const { runtime, clock } = await makeLane();
     const { fetchMock } = verdictFetch(acked);
     const seen: OutboxStatus[] = [];
 
@@ -757,14 +757,14 @@ describe("the drain signal (ADR-0053 decision 2)", () => {
     expect(seen).toEqual([{ empty: true }]);
 
     await runtime.appendEvent("review_graded", { cardId: "c-0" });
-    expect(seen).toEqual([{ empty: true }, { empty: false }]);
+    expect(seen).toEqual([{ empty: true }, { empty: false, oldestPendingAt: clock.now() }]);
 
     // A SECOND append is not a transition — the signal is deliberately not a per-append progress feed.
     await runtime.appendEvent("review_graded", { cardId: "c-1" });
     expect(seen).toHaveLength(2);
 
     await withFetch(fetchMock, () => runtime.flush());
-    expect(seen).toEqual([{ empty: true }, { empty: false }, { empty: true }]);
+    expect(seen).toEqual([{ empty: true }, { empty: false, oldestPendingAt: clock.now() }, { empty: true }]);
 
     unsubscribe();
     await runtime.appendEvent("review_graded", { cardId: "c-2" });
@@ -781,8 +781,54 @@ describe("the drain signal (ADR-0053 decision 2)", () => {
     await runtime.appendEvent("board_issue_viewed", { issueId: "a" });
     await withFetch(fetchMock, () => runtime.flush());
 
-    expect(seen.at(-1)).toEqual({ empty: false });
-    expect(await runtime.outboxStatus()).toEqual({ empty: false });
+    expect(seen.at(-1)).toEqual({ empty: false, oldestPendingAt: expect.any(Number) });
+    expect(await runtime.outboxStatus()).toEqual({ empty: false, oldestPendingAt: expect.any(Number) });
+  });
+
+  it("advances the oldest pending timestamp after a partial drain without reporting per-append progress", async () => {
+    const { runtime, clock } = await makeLane();
+    const seen: OutboxStatus[] = [];
+    runtime.onOutboxStatus((status) => seen.push(status));
+    await waitUntil(() => seen.length > 0);
+    const firstAt = clock.now();
+    await runtime.appendEvent("review_graded", { cardId: "first" });
+    clock.advance(120_000);
+    const second = await runtime.appendEvent("review_graded", { cardId: "second" });
+    expect(seen).toEqual([{ empty: true }, { empty: false, oldestPendingAt: firstAt }]);
+    const { fetchMock } = verdictFetch((eventId) => ({ status: eventId === second.eventId ? "deferred" : "acked" }));
+    await withFetch(fetchMock, () => runtime.flush());
+    expect(seen.at(-1)).toEqual({ empty: false, oldestPendingAt: clock.now() });
+    expect(await runtime.outboxStatus()).toEqual(seen.at(-1)!);
+  });
+
+  it.each([1, 2])("keeps valid appends usable after %s failed warm-store age probes", async (failedProbes) => {
+    const { runtime: original, db, clock } = await makeLane();
+    const firstAt = clock.now();
+    await original.appendEvent("review_graded", { cardId: "existing" });
+    clock.advance(120_000);
+    let probeReads = 0;
+    const runtime = createEventLaneRuntime({
+      registry,
+      batchEventUrl: EVENT_URL,
+      now: clock.now,
+      db: {
+        query: async <TRow extends Record<string, unknown>>(query: string, params?: unknown[]) => {
+          if (query.startsWith("select") && query.includes('"enqueuedAtUs"')) {
+            probeReads += 1;
+            if (probeReads <= failedProbes) throw new Error("observation temporarily unavailable");
+          }
+          return db.query<TRow>(query, params);
+        },
+      },
+    });
+    const seen: OutboxStatus[] = [];
+    runtime.onOutboxStatus((status) => seen.push(status));
+    await runtime.appendEvent("review_graded", { cardId: "new" });
+    expect(probeReads).toBe(2);
+    expect(seen.at(-1)).toEqual(failedProbes === 1 ? { empty: false, oldestPendingAt: firstAt } : { empty: false });
+    await runtime.appendEvent("review_graded", { cardId: "another" });
+    expect(probeReads).toBe(2);
+    expect(await runtime.outboxStatus()).toEqual({ empty: false, oldestPendingAt: firstAt });
   });
 });
 

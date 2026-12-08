@@ -46,7 +46,7 @@ import { type BootReport, type BootReportBuilder, createBootReportBuilder } from
 import { type CircuitsGroupSyncResult, startCircuitsSync } from "./circuits/group-sync";
 import { type ConvergenceDriver, type ConvergenceTrigger, createConvergenceDriver } from "./convergence";
 import { syncDebug, timeAsync } from "./debug";
-import { describeErrorChain } from "./error-chain";
+import { describeErrorChain, isLocalDatabaseError } from "./error-chain";
 import {
   createEventFlushDriver,
   createEventLaneRuntime,
@@ -2097,11 +2097,55 @@ type SyncGroupsRuntime = CircuitsGroupSyncResult;
 export async function createSyncClient<const TRegistry extends SyncTableRegistry>(
   options: CreateSyncClientOptions<TRegistry>,
 ): Promise<SyncClient<TRegistry>> {
+  try {
+    return await createSyncClientInternal(options);
+  } catch (error) {
+    // A failed local core produces no client. Still deliver a proven storage failure through the same
+    // status callback the worker fans out, without labelling arbitrary configuration/network errors.
+    if (isLocalDatabaseError(error)) {
+      options.onStatusChange?.({
+        phase: "degraded",
+        isRunning: false,
+        lastReadAt: null,
+        readStartedAt: Date.now(),
+        failureKind: "local-database",
+        lastError: describeErrorChain(error),
+      });
+    }
+    throw error;
+  }
+}
+
+async function createSyncClientInternal<const TRegistry extends SyncTableRegistry>(
+  options: CreateSyncClientOptions<TRegistry>,
+): Promise<SyncClient<TRegistry>> {
   // Fail fast on a bad keep-alive policy — before any pgwasm boot work (ADR-0040 decision 4 — bounded).
   validateLiveQueryPolicy(options.liveQueries);
   const status: SyncRuntimeStatus = {
     phase: "booting",
     isRunning: false,
+    lastReadAt: null,
+    readStartedAt: Date.now(),
+  };
+  // Coalesce contact-only updates across busy groups. State transitions bypass this delay. The trailing
+  // update retains the actual final response time if traffic then stops, so freshness never freezes at the
+  // start of a burst. No requests or local database reads are added.
+  let contactStatusTimer: ReturnType<typeof setTimeout> | null = null;
+  let publishedReadAt: number | null | undefined;
+  const clearContactStatusTimer = (): void => {
+    if (contactStatusTimer != null) clearTimeout(contactStatusTimer);
+    contactStatusTimer = null;
+  };
+  const emitStatus = (): void => {
+    clearContactStatusTimer();
+    publishedReadAt = status.lastReadAt;
+    options.onStatusChange?.(status);
+  };
+  const emitContactStatus = (): void => {
+    if (!options.onStatusChange) return;
+    const remainingMs = 1000 - ((status.lastReadAt ?? 0) - (publishedReadAt ?? 0));
+    if (remainingMs <= 0) emitStatus();
+    else contactStatusTimer ??= setTimeout(emitStatus, remainingMs);
   };
 
   let resolveReady!: () => void;
@@ -2482,6 +2526,7 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
   // commit-failure degraded is sticky (a fetch can succeed while applies still fail), so a bare
   // `onSyncActivity` must not clear it.
   let degradedReason: "stream" | "commit" | null = null;
+  let readRuntimeGeneration = 0;
 
   // ─── Read-silence watchdog ───────────────────────────────────────────────────────────────────────
   // The "up to date offline" lie: a pulled cable HANGS the live long-poll, so the stall probe (which hears
@@ -2508,8 +2553,9 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       if (disposed || status.phase !== "ready") return;
       status.phase = "degraded";
       degradedReason = "stream";
+      status.failureKind = "transport";
       status.lastError = READ_STREAM_SILENT;
-      options.onStatusChange?.(status);
+      emitStatus();
     }, readSilenceMs);
   };
 
@@ -2538,6 +2584,8 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
     // Each runtime completes its own cache generation. A last old commit while reset drains must
     // never resolve the replacement cache's promise before its snapshot has even started.
     const finishReadCache = resolveReadCacheReady;
+    const generation = ++readRuntimeGeneration;
+    const inactive = (): boolean => disposed || generation !== readRuntimeGeneration;
     return startCircuitsSync(pgwasm, {
       registry: options.registry,
       controlPlaneUrl: readTransport.controlPlaneUrl,
@@ -2553,9 +2601,15 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       signal: readPathAbort.signal,
       ...(options.getAuthToken || options.requestHeaders ? { authHeaders: nativeAuthHeaders } : {}),
       onInitialSync: () => {
+        if (inactive()) return;
         initialSyncCompleted = true;
-        status.phase = "ready";
-        options.onStatusChange?.(status);
+        if (degradedReason !== "commit") {
+          status.phase = "ready";
+          delete status.failureKind;
+          delete status.lastError;
+          degradedReason = null;
+        }
+        emitStatus();
         syncDebug("boot client ready");
         finalizeBootReport();
         resolveReady();
@@ -2563,14 +2617,18 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
         armReadSilenceWatchdog();
       },
       onGroupReady: (groupKey: string) => {
+        if (inactive()) return;
         status.groups = { ...(status.groups ?? {}), [groupKey]: true };
-        options.onStatusChange?.(status);
+        emitStatus();
       },
-      onSyncError: (error: Error) => {
+      onSyncError: (error: Error, failureKind?: "local-database") => {
+        if (inactive()) return;
         status.phase = "degraded";
         degradedReason = "commit";
+        if (failureKind === "local-database" || isLocalDatabaseError(error)) status.failureKind = "local-database";
+        else delete status.failureKind;
         status.lastError = describeErrorChain(error);
-        options.onStatusChange?.(status);
+        emitStatus();
         options.onSyncError?.(error);
       },
       // A subscribe that keeps failing on the deployment's side. Recoverable, so it takes the
@@ -2584,12 +2642,14 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       // It DOES refresh a stream-degraded status on each new fault rather than freezing on the
       // first, so a control plane that fails one way and then another reports its current cause.
       onSubscribeError: (error: Error) => {
+        if (inactive()) return;
         if (status.phase === "auth-needed") return;
         if (status.phase === "degraded" && degradedReason === "commit") return;
         status.phase = "degraded";
         degradedReason = "stream";
+        status.failureKind = "transport";
         status.lastError = `${CONTROL_PLANE_UNREACHABLE}: ${describeErrorChain(error)}`;
-        options.onStatusChange?.(status);
+        emitStatus();
       },
       // A live read that ended — a stream the engine evicted, a `403` past a re-mint, a lost
       // connection — with the group already re-subscribing behind it. Same precedence and the same
@@ -2598,12 +2658,14 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       // commit-failure degraded (that one names a store that is diverging), and the next delivered
       // batch clears it.
       onStreamError: (error: Error) => {
+        if (inactive()) return;
         if (status.phase === "auth-needed") return;
         if (status.phase === "degraded" && degradedReason === "commit") return;
         status.phase = "degraded";
         degradedReason = "stream";
+        status.failureKind = "transport";
         status.lastError = `${STREAM_LOST}: ${describeErrorChain(error)}`;
-        options.onStatusChange?.(status);
+        emitStatus();
       },
       // ADR-0013: a persistent read-path auth failure is its own status — the app prompts re-login
       // while subscribe keeps retrying for a fresh token. Only wired when a token provider exists;
@@ -2611,14 +2673,19 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       ...(options.getAuthToken
         ? {
             onAuthError: () => {
+              if (inactive()) return;
               if (status.phase === "auth-needed") return;
+              if (degradedReason === "commit") return;
               status.phase = "auth-needed";
               delete status.lastError;
-              options.onStatusChange?.(status);
+              delete status.failureKind;
+              emitStatus();
             },
           }
         : {}),
       onSyncActivity: () => {
+        if (inactive()) return;
+        status.lastReadAt = Date.now();
         // A delivered batch is proof of life, so the two RECOVERABLE statuses clear here: an
         // `auth-needed` whose fresh token has started working (ADR-0013), and a `degraded` whose
         // reason was the read stream. Never a commit failure — that one is sticky by design
@@ -2628,11 +2695,13 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
           status.phase = initialSyncCompleted ? "ready" : "syncing";
           degradedReason = null;
           delete status.lastError;
-          options.onStatusChange?.(status);
-        }
+          delete status.failureKind;
+          emitStatus();
+        } else emitContactStatus();
         armReadSilenceWatchdog();
       },
       onLazyActivated: (groupKey: string) => {
+        if (inactive()) return;
         void writeLazyGroupActivation(pgwasm, options.registry, groupKey);
       },
     });
@@ -2873,6 +2942,7 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
   // after; this only guarantees the network + scheduling are already dead when it does.
   const haltActivity = (): void => {
     disposed = true;
+    clearContactStatusTimer();
     clearReadSilenceWatchdog();
     mutationRuntime.abortInFlight();
     // The Event lane's in-flight POST is aborted on the same synchronous edge as the write path's: a flush
@@ -3603,6 +3673,9 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
           void readCacheReady.catch(() => undefined);
           try {
             promotedGroups = await readActivatedLazyGroups(pgwasm, options.registry);
+            readRuntimeGeneration += 1;
+            clearContactStatusTimer();
+            clearReadSilenceWatchdog();
             readerStopped = true;
             await previousSync?.stopAndDrain();
             clearReadSilenceWatchdog();
@@ -3613,6 +3686,9 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
             status.groups = {};
             status.phase = syncEnabled ? "syncing" : "ready";
             delete status.lastError;
+            status.lastReadAt = null;
+            status.readStartedAt = Date.now();
+            delete status.failureKind;
             degradedReason = null;
             options.onStatusChange?.(status);
             await pgwasm.transaction(async (tx) => {
@@ -3657,6 +3733,8 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
             }
             if (!readerRestored) {
               status.phase = "degraded";
+              if (isLocalDatabaseError(error)) status.failureKind = "local-database";
+              else delete status.failureKind;
               status.lastError = describeErrorChain(error);
               options.onStatusChange?.(status);
               rejectReadCacheReady(error);
@@ -4007,6 +4085,8 @@ export async function createSyncClient<const TRegistry extends SyncTableRegistry
       // NIT 8: surface a signal beyond the stage rejections — move the runtime to `degraded` so a consumer
       // watching `status`/`onStatusChange` sees the boot failed, not just an awaiter of a stage promise.
       status.phase = "degraded";
+      if (isLocalDatabaseError(error)) status.failureKind = "local-database";
+      else delete status.failureKind;
       status.lastError = describeErrorChain(error);
       options.onStatusChange?.(status);
       rejectWriteReady(error);

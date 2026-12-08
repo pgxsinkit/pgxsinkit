@@ -12,6 +12,18 @@ export interface SyncRuntimeStatus {
   isRunning: boolean;
   lastError?: string;
   /**
+   * Last successful read response, in Unix epoch milliseconds. Includes empty live long-poll replies.
+   * Null until this read-cache generation has heard from the server, and when sync is disabled.
+   * Optional for compatibility with clients released before read-contact reporting.
+   * Busy streams publish contact updates at most once a second. `client.status` retains the exact latest
+   * response time, and phase/failure transitions are always published immediately.
+   */
+  lastReadAt?: number | null;
+  /** Unix epoch milliseconds when the current read-cache generation started waiting for server contact. */
+  readStartedAt?: number;
+  /** Proven cause of a degraded runtime. Absent when the cause has not been classified. */
+  failureKind?: "transport" | "local-database";
+  /**
    * Per-consistency-group readiness (ADR-0032 decision 6): `groupKey → isReady`, updated as each group
    * catches up. Exposed on both the in-process and worker-attached clients so an app can drive
    * progressive per-group paint without waiting on the all-eager-groups `ready` gate. Absent until the
@@ -71,6 +83,12 @@ export interface MutationDiagnostics {
  * legitimately terminal there while being unsettled here — the old name invited exactly that confusion.
  */
 export interface MutationSummary {
+  /**
+   * Earliest enqueue time among pending, sending and retryable failed writes, in Unix epoch milliseconds.
+   * Null when none remain. Conflict/quarantine/rejection counts report their separate action-required states.
+   * Optional so stored consumer summaries from earlier releases remain valid.
+   */
+  oldestPendingAt?: number | null;
   pendingCount: number;
   sendingCount: number;
   ackedCount: number;

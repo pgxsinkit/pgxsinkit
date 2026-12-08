@@ -360,12 +360,12 @@ Consumer docs: <https://pgxsinkit.github.io/concepts/local-store-lifecycle/>.
 
 If your registry declares `streams`, `client.appendEvent(stream, payload)` stages a fire-and-forget fact in the **Outbox** — a durable, local-only
 table, never synced, overlaid or conflict-resolved. It resolves on **durable local enqueue, not on delivery**, so it never blocks on the network and
-an append made offline survives a reload. Two observation surfaces, identical on both client forms:
+an append made offline survives a reload. Read [references/sync-health.md](references/sync-health.md) before building global sync health indicators. Two observation surfaces, identical on both client forms:
 
-- **`onOutboxStatus(cb)` — the drain signal.** `{ empty }`, fired on the empty ↔ non-empty **transitions**, current state delivered on subscribe
+- **`onOutboxStatus(cb)` — the drain signal.** `{ empty, oldestPendingAt? }`, fired when empty changes or the first pending event changes, current state delivered on subscribe
   (`await client.outboxStatus()` is the one-shot pull twin). "Empty" is **nothing awaiting a server VERDICT** — the invalidation hook for a best-guess
   view composing pending events with down-synced aggregates. **No count**, deliberately (one updated only on transitions is stale by construction) —
-  query `getOutboxTable(registry)` when you need one.
+  query `getOutboxTable(registry)` when you need one. `oldestPendingAt` is the first pending event's enqueue time in epoch milliseconds, absent when empty.
 - **`onEventLaneReport(cb)` — the verdicts.** Per flush pass: terminal non-`acked` verdicts, `deferred` ones, and batch-level backoff transitions.
   `acked` is never reported (a high-volume lane would drown you), and it is **EPHEMERAL** — with **nothing subscribed the library warn-logs each
   report**. Subscribe for the app's lifetime: once a row is deleted the Outbox cannot answer for it.

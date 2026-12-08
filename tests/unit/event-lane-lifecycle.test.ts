@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { defineEventStream, defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
 
-import { createSyncClient, type SyncClient } from "../../packages/client/src/index";
+import { createSyncClient, type OutboxStatus, type SyncClient } from "../../packages/client/src/index";
 import { collectDataExportSyncedTableNames } from "../../packages/client/src/schema";
 import { memoryStoreForTests } from "../../packages/client/src/testing";
 
@@ -100,7 +100,7 @@ describe("appendEvent on the client (ADR-0053 decision 2)", () => {
 
     expect(result.eventId).toMatch(/^[0-9a-f-]{36}$/);
     expect(await outboxCount(client)).toBe(1);
-    expect(await client.outboxStatus()).toEqual({ empty: false });
+    expect(await client.outboxStatus()).toEqual({ empty: false, oldestPendingAt: Number(result.occurredAtUs) / 1000 });
   });
 
   it("refuses nonsense lane tuning at the PUBLIC boundary, rather than wedging a stream silently", async () => {
@@ -122,11 +122,11 @@ describe("appendEvent on the client (ADR-0053 decision 2)", () => {
 
   it("exposes the drain signal with the current state on subscribe", async () => {
     const client = await makeClient("event-lifecycle-drain");
-    const seen: { empty: boolean }[] = [];
+    const seen: OutboxStatus[] = [];
     client.onOutboxStatus((status) => seen.push(status));
     // The subscribe-time delivery is a store read; drive it with an append and assert the transition pair.
     await client.appendEvent("board_issue_viewed", { issueId: "issue-1" });
-    expect(seen.at(-1)).toEqual({ empty: false });
+    expect(seen.at(-1)).toEqual({ empty: false, oldestPendingAt: expect.any(Number) });
   });
 });
 
@@ -224,7 +224,7 @@ describe("backup + restore (ADR-0053 decision 8)", () => {
     expect(rows.every((row) => row.next_retry_at_us === null)).toBe(true);
     expect(rows.every((row) => row.attempt_count === 0)).toBe(true);
     // The drain signal reports the recovered events, so a best-guess view is correct straight after restore.
-    expect(await restored.outboxStatus()).toEqual({ empty: false });
+    expect(await restored.outboxStatus()).toEqual({ empty: false, oldestPendingAt: expect.any(Number) });
 
     // The journal, by contrast, WAS quarantined — the asymmetry ADR-0053 states loudly.
     expect((await restored.diagnostics()).mutation.quarantinedCount).toBe(1);

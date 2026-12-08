@@ -112,6 +112,29 @@ describe("circuits sync engine", () => {
   });
 
   // The shared tier's whole point: one local table fed by several scope-keyed streams.
+  it("classifies an exhausted local commit separately from remote consistency failures", async () => {
+    const failure = Promise.withResolvers<{ error: Error; kind: string | undefined }>();
+    const value = envelope(ROW_3, OFF_A);
+    const handle = await syncCircuitsShapes({
+      pg,
+      registry,
+      key: null,
+      live: false,
+      metadataSchema: METADATA_SCHEMA,
+      maxCommitRetries: 1,
+      readBarrier: async () => ({ pendingFlips: 0, flipFailures: 0 }),
+      token: () => "t",
+      fetch: stubEdge({ "/shape/local-error": [{ ...value, value: { ...value.value, body: null } }] }),
+      onSyncError: (error, kind) => failure.resolve({ error, kind }),
+      shapes: { broken: { streamUrl: "http://edge/shape/local-error", tableKey: "content", identity: SOLE } },
+    });
+    const result = await failure.promise;
+    expect(result.kind).toBe("local-database");
+    expect(result.error.message).toContain("body");
+    expect(handle.isUpToDate).toBe(false);
+    handle.unsubscribe();
+  });
+
   it("applies two scope shapes into one local table", async () => {
     const barrier: ConvergenceBarrier = { pendingFlips: 0, flipFailures: 0 };
     const handle = await syncCircuitsShapes({
@@ -218,6 +241,7 @@ describe("circuits sync engine", () => {
   // indistinguishable-from-a-slow-engine state the term exists to break.
   it("refuses terminally when the barrier reports lost flips", async () => {
     const errors: Error[] = [];
+    const failureKinds: (string | undefined)[] = [];
     const handle = await syncCircuitsShapes({
       pg,
       registry,
@@ -225,7 +249,10 @@ describe("circuits sync engine", () => {
       metadataSchema: METADATA_SCHEMA,
       readBarrier: async () => ({ pendingFlips: 3, flipFailures: 1 }),
       token: () => "t",
-      onSyncError: (error) => errors.push(error),
+      onSyncError: (error, kind) => {
+        errors.push(error);
+        failureKinds.push(kind);
+      },
       fetch: parkAfter([
         dsResponse([envelope(ROW_1, OFF_A)], "0000000000000001", true),
         dsResponse([envelope(ROW_2, OFF_A)], "0000000000000002", true),
@@ -238,6 +265,7 @@ describe("circuits sync engine", () => {
     // Neither the batch that was held when the loss surfaced nor the delivery after it.
     expect(await drizzleOver(pg).select({ id: content.id }).from(content)).toEqual([]);
     expect(errors).toHaveLength(1);
+    expect(failureKinds).toEqual([undefined]);
     expect(errors[0]!.message).toMatch(/abandoned 1 membership flip batch/);
     expect(errors[0]!.message).toMatch(/degraded/);
     expect(errors[0]!.message).toMatch(/must be restarted/);

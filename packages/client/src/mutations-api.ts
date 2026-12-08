@@ -9,7 +9,7 @@
 // is Drizzle-built over `getAllMutationsView` (tier ①); consumers never touch generated journal relation
 // names.
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, min, sql } from "drizzle-orm";
 
 import type { MutationSummary, SyncTableName, SyncTableRegistry } from "@pgxsinkit/contracts";
 import { drizzle } from "@pgxsinkit/pgwasm/drizzle";
@@ -98,6 +98,7 @@ export interface MutationsApi<TRegistry extends SyncTableRegistry> {
 interface SummaryRow extends Record<string, unknown> {
   status: string;
   count: number | string;
+  oldestEnqueuedAtUs?: string | null;
 }
 
 /** The row shape the raw seams return for a detail query (unmapped, keyed by the select's aliases). */
@@ -129,7 +130,7 @@ export interface MutationsApiDeps<TRegistry extends SyncTableRegistry> {
   query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
 }
 
-const STATUS_TO_SUMMARY_KEY: Record<MutationStatus, keyof MutationSummary> = {
+const STATUS_TO_SUMMARY_KEY: Record<MutationStatus, Exclude<keyof MutationSummary, "oldestPendingAt">> = {
   pending: "pendingCount",
   sending: "sendingCount",
   acked: "ackedCount",
@@ -150,6 +151,7 @@ function emptySummary(): MutationSummary {
     quarantinedCount: 0,
     unsettledCount: 0,
     settledCount: 0,
+    oldestPendingAt: null,
   };
 }
 
@@ -160,6 +162,10 @@ function foldSummary(rows: readonly SummaryRow[]): MutationSummary {
     const key = STATUS_TO_SUMMARY_KEY[row.status as MutationStatus];
     if (key) {
       summary[key] = Number(row.count);
+    }
+    if (["pending", "sending", "failed"].includes(row.status) && row.oldestEnqueuedAtUs != null) {
+      const enqueuedAt = Number(BigInt(row.oldestEnqueuedAtUs) / 1000n);
+      summary.oldestPendingAt = Math.min(summary.oldestPendingAt ?? enqueuedAt, enqueuedAt);
     }
   }
   // See MutationSummary's JSDoc (FIX 3): `conflicted` AND `quarantined` are journal-terminal but user-UNSETTLED
@@ -203,7 +209,11 @@ function hasWritableTable(registry: SyncTableRegistry): boolean {
 function buildSummarySql(registry: SyncTableRegistry): { sql: string; params: unknown[] } {
   const view = getAllMutationsView(registry);
   return queryBuilder()
-    .select({ status: view.status, count: sql<number>`count(*)::int`.as("count") })
+    .select({
+      status: view.status,
+      count: sql<number>`count(*)::int`.as("count"),
+      oldestEnqueuedAtUs: min(view.enqueuedAtUs).as("oldestEnqueuedAtUs"),
+    })
     .from(view)
     .groupBy(view.status)
     .toSQL();

@@ -184,8 +184,10 @@ describe("registry-wide mutation-status API (slice 4)", () => {
     });
     latest = sub.initial;
     expect(sub.initial.pendingCount).toBe(0);
+    expect(sub.initial.oldestPendingAt).toBeNull();
 
     // Two writes on `todos`, one on `notes` → three pending across two tables.
+    const beforeEnqueue = Date.now();
     await client.mutate.create("todos", { id: ID(1), title: "a", done: false });
     await client.mutate.create("todos", { id: ID(2), title: "b", done: false });
     await client.mutate.create("notes", { id: ID(3), body: "c" });
@@ -195,6 +197,9 @@ describe("registry-wide mutation-status API (slice 4)", () => {
       "3 pending",
     );
     expect(latest.unsettledCount).toBe(3);
+    expect(latest.oldestPendingAt).toBeGreaterThanOrEqual(beforeEnqueue);
+    expect(latest.oldestPendingAt).toBeLessThanOrEqual(Date.now());
+    const firstEnqueuedAt = latest.oldestPendingAt;
 
     // Drive one of each terminal/in-flight status, spanning both tables' journals.
     await setStatus(client, "todos_mutations", ID(1), "sending");
@@ -208,6 +213,7 @@ describe("registry-wide mutation-status API (slice 4)", () => {
     // pending(0)+sending(1)+failed(1)+conflicted(1)+quarantined(0) unsettled; nothing settled yet.
     expect(latest.unsettledCount).toBe(3);
     expect(latest.settledCount).toBe(0);
+    expect(latest.oldestPendingAt).toBe(firstEnqueuedAt);
 
     // acked / rejected are the SETTLED complement; quarantined stays UNSETTLED (FIX 3 — owed, user must act).
     await setStatus(client, "todos_mutations", ID(1), "acked");
@@ -222,6 +228,7 @@ describe("registry-wide mutation-status API (slice 4)", () => {
     // ONLY acked + rejected are settled.
     expect(latest.unsettledCount).toBe(1);
     expect(latest.settledCount).toBe(2);
+    expect(latest.oldestPendingAt).toBeNull();
 
     // The reconcile trigger DELETEs acked rows on the synced echo — the LIVE summary must follow that delete
     // (the correctness win of the generated view over runtime state). Simulate the trigger's delete.
@@ -316,6 +323,7 @@ describe("registry-wide mutation-status API (slice 4)", () => {
       quarantinedCount: 0,
       unsettledCount: 0,
       settledCount: 0,
+      oldestPendingAt: null,
     });
     expect(await client.mutations.list()).toEqual([]);
     const sub = await client.mutations.subscribeSummary(() => {});

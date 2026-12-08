@@ -110,7 +110,7 @@ export interface CircuitsSyncOptions {
    */
   bootStamp?: GroupBootStamp;
   onInitialSync?: () => void;
-  onSyncError?: (error: Error) => void;
+  onSyncError?: (error: Error, failureKind?: "local-database") => void;
   onSyncActivity?: () => void;
   /**
    * One shape's read ended — `null` for a normal end, an error for a stream that died mid-session.
@@ -412,7 +412,7 @@ export async function syncCircuitsShapes(options: CircuitsSyncOptions): Promise<
         if (unsubscribed) return false;
         if (attempt >= maxCommitRetries) {
           degraded = true;
-          options.onSyncError?.(error instanceof Error ? error : new Error(String(error)));
+          options.onSyncError?.(error instanceof Error ? error : new Error(String(error)), "local-database");
           return false;
         }
         await new Promise((resolve) => setTimeout(resolve, commitRetryDelayMs(attempt)));

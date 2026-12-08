@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from "bun
 
 import { pgTable, text, uuid } from "drizzle-orm/pg-core";
 
-import type { SyncTableRegistry } from "@pgxsinkit/contracts";
+import type { SyncRuntimeStatus, SyncTableRegistry } from "@pgxsinkit/contracts";
+import { PgwasmFailedError } from "@pgxsinkit/pgwasm";
 
 import { memoryStoreForTests } from "../../packages/client/src/testing";
 
@@ -388,9 +389,33 @@ describe("createSyncClient subscription reset", () => {
     onSubscribeError?: (error: Error) => void;
     onAuthError?: (error: Error) => void;
     onSyncActivity?: () => void;
-    onSyncError?: (error: Error) => void;
+    onSyncError?: (error: Error, failureKind?: "local-database") => void;
     onInitialSync?: () => void;
   };
+
+  it("reports a typed local core failure even when no client can be returned", async () => {
+    const { createSyncClient } = await import("../../packages/client/src/index");
+    const statuses: SyncRuntimeStatus[] = [];
+    const storageError = new PgwasmFailedError("stored database is unreadable");
+    execMock.mockImplementationOnce(async () => {
+      throw storageError;
+    });
+    const failure = await createSyncClient({
+      registry: degradedTestRegistry(),
+      controlPlaneUrl: "http://127.0.0.1:3101",
+      streamBaseUrl: "http://127.0.0.1:3101/v1/stream",
+      batchWriteUrl: "http://127.0.0.1:3101/api/mutations",
+      ...memoryStoreForTests("client-core-local-failure"),
+      onStatusChange: (status) => statuses.push({ ...status }),
+    }).catch((error: unknown) => error);
+    expect(failure).toBe(storageError);
+    expect(statuses.at(-1)).toMatchObject({
+      phase: "degraded",
+      isRunning: false,
+      lastReadAt: null,
+      failureKind: "local-database",
+    });
+  });
 
   it("refreshes lastError on each new subscribe fault, then clears the stream-degraded status on recovery", async () => {
     const { createSyncClient } = await import("../../packages/client/src/index");
@@ -410,6 +435,7 @@ describe("createSyncClient subscription reset", () => {
     input.onSubscribeError?.(new Error("blip-1"));
     expect(client.status.phase).toBe("degraded");
     expect(client.status.lastError).toContain("blip-1");
+    expect(client.status.failureKind).toBe("transport");
 
     // A *different* fault while still degraded must refresh lastError (finding 5: not frozen at the
     // first), staying degraded.
@@ -422,6 +448,9 @@ describe("createSyncClient subscription reset", () => {
     // returns to `syncing`, not `ready`).
     input.onSyncActivity?.();
     expect(client.status.phase).toBe("syncing");
+    expect(client.status.failureKind).toBeUndefined();
+    expect(client.status.lastError).toBeUndefined();
+    expect(client.status.lastReadAt).toBeGreaterThan(0);
   });
 
   it("a refused credential surfaces auth-needed once, and a delivered batch clears it (ADR-0013)", async () => {
@@ -478,12 +507,15 @@ describe("createSyncClient subscription reset", () => {
 
     // A commit that exhausted its retries is the more serious cause: a subscribe outage must not
     // overwrite its `lastError`, and the delivered-batch recovery must not lift it.
-    input.onSyncError?.(new Error("commit-dead"));
+    input.onSyncError?.(new Error("commit-dead"), "local-database");
     input.onSubscribeError?.(new Error("control-plane-down"));
     expect(client.status.phase).toBe("degraded");
     expect(client.status.lastError).toBe("commit-dead");
+    expect(client.status.failureKind).toBe("local-database");
     input.onSyncActivity?.();
     expect(client.status.phase).toBe("degraded");
+    expect(client.status.failureKind).toBe("local-database");
+    expect(client.status.lastReadAt).toBeGreaterThan(0);
   });
 
   it("a subscribe fault never overwrites a sticky commit-failure degraded status", async () => {
@@ -504,6 +536,7 @@ describe("createSyncClient subscription reset", () => {
     input.onSyncError?.(new Error("commit-dead"));
     expect(client.status.phase).toBe("degraded");
     expect(client.status.lastError).toBe("commit-dead");
+    expect(client.status.failureKind).toBeUndefined();
 
     // A transient control-plane blip must NOT mask the commit cause, and a delivered batch must NOT
     // clear a commit-failure degraded (only a clean commit lifts it).
@@ -512,6 +545,38 @@ describe("createSyncClient subscription reset", () => {
     input.onSyncActivity?.();
     expect(client.status.phase).toBe("degraded");
     expect(client.status.lastError).toBe("commit-dead");
+  });
+
+  it("publishes real read contacts while coalescing a busy burst and flushing its last timestamp", async () => {
+    const { createSyncClient } = await import("../../packages/client/src/index");
+    const contacts: number[] = [];
+    const client = await createSyncClient({
+      registry: degradedTestRegistry(),
+      controlPlaneUrl: "http://127.0.0.1:3101",
+      streamBaseUrl: "http://127.0.0.1:3101/v1/stream",
+      batchWriteUrl: "http://127.0.0.1:3101/api/mutations",
+      ...memoryStoreForTests("client-sync-contact-burst"),
+      onStatusChange: (status) => {
+        if (status.lastReadAt != null) contacts.push(status.lastReadAt);
+      },
+    });
+    await client.bootSettled;
+    expect(client.status.lastReadAt).toBeNull();
+    const input = startCircuitsSyncMock.mock.calls.at(-1)?.[1] as DegradedSyncCallbacks;
+    input.onSyncActivity?.();
+    expect(contacts).toHaveLength(1);
+    for (let i = 0; i < 20; i += 1) input.onSyncActivity?.();
+    expect(contacts).toHaveLength(1);
+    const finalContact = client.status.lastReadAt!;
+    await new Promise((resolve) => setTimeout(resolve, 1050));
+    expect(contacts).toHaveLength(2);
+    expect(contacts.at(-1)).toBe(finalContact);
+    await client.stop();
+    const stoppedEmissionCount = contacts.length;
+    input.onSyncActivity?.();
+    input.onSyncError?.(new Error("late error"), "local-database");
+    expect(contacts).toHaveLength(stoppedEmissionCount);
+    expect(client.status.failureKind).toBeUndefined();
   });
 
   it("ready falls to degraded when the read stream goes silent, and recovers on the next batch", async () => {

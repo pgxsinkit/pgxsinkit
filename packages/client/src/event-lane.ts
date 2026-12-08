@@ -150,7 +150,8 @@ export interface EventAppendResult {
 }
 
 /**
- * The **drain signal** (ADR-0053 decision 2): whether the Outbox is empty. Deliberately no count — a count
+ * The **drain signal** (ADR-0053 decision 2): whether the Outbox is empty and when its first pending event
+ * was queued. Deliberately no count — a count
  * that updates only on transitions is stale by construction, and a count updated per append is a worse live
  * query. Richer detail is a query against the Outbox table.
  *
@@ -159,6 +160,8 @@ export interface EventAppendResult {
  */
 export interface OutboxStatus {
   empty: boolean;
+  /** First pending event's enqueue time in Unix epoch milliseconds. Absent when empty or not yet known. */
+  oldestPendingAt?: number | null;
 }
 
 /** One server-issued per-event verdict, as surfaced on the report. */
@@ -570,15 +573,15 @@ export function createEventLaneRuntime<TRegistry extends SyncTableRegistry>(
   const statusListeners = new Set<(status: OutboxStatus) => void>();
   const reportListeners = new Set<(report: EventLaneReport) => void>();
   /** The last drain state we published. `null` until the first read — subscribe then defers to the probe. */
-  let currentEmpty: boolean | null = null;
+  let currentStatus: OutboxStatus | null = null;
 
-  const publishEmpty = (empty: boolean): void => {
-    if (currentEmpty === empty) {
+  const publishStatus = (status: OutboxStatus): void => {
+    if (currentStatus?.empty === status.empty && currentStatus.oldestPendingAt === status.oldestPendingAt) {
       return;
     }
-    currentEmpty = empty;
+    currentStatus = status;
     for (const listener of statusListeners) {
-      listener({ empty });
+      listener(status);
     }
   };
 
@@ -592,21 +595,24 @@ export function createEventLaneRuntime<TRegistry extends SyncTableRegistry>(
    * signal `{ empty: false }`: this boolean is what the export drain polls, what `diagnostics().outbox`
    * answers, and what a non-forced `destroy()` refuses on, and every one of those means "still owed".
    */
-  const isOutboxEmpty = async (): Promise<boolean> => {
+  const readOutboxStatus = async (): Promise<OutboxStatus> => {
     const query = queryBuilder()
-      .select({ one: sql<number>`1`.as("one") })
+      .select({ enqueuedAtUs: sql<string>`${outbox.enqueuedAtUs}::text`.as("enqueuedAtUs") })
       .from(outbox)
       .where(isNull(outbox.ackedAtUs))
+      // (acked_at_us, seq) serves this bounded probe even when the retained ledger is large.
+      .orderBy(asc(outbox.seq))
       .limit(1)
       .toSQL();
-    const result = await options.db.query<{ one: number }>(query.sql, query.params as unknown[]);
-    return result.rows.length === 0;
+    const result = await options.db.query<{ enqueuedAtUs: string }>(query.sql, query.params as unknown[]);
+    const first = result.rows[0];
+    return first ? { empty: false, oldestPendingAt: Number(BigInt(first.enqueuedAtUs) / 1000n) } : { empty: true };
   };
 
   const refreshDrainSignal = async (): Promise<boolean> => {
-    const empty = await isOutboxEmpty();
-    publishEmpty(empty);
-    return empty;
+    const status = await readOutboxStatus();
+    publishStatus(status);
+    return status.empty;
   };
 
   /**
@@ -709,6 +715,17 @@ export function createEventLaneRuntime<TRegistry extends SyncTableRegistry>(
       throw new EventPayloadTooLargeError(stream, byteLength);
     }
 
+    // Resolve the warm store's first pending timestamp before inserting the first event this runtime
+    // appends. Later appends use the cached state. Waiting before the INSERT also avoids publishing an
+    // event as pending after a concurrent flush has already settled it during the initial probe.
+    if (currentStatus === null) {
+      await initialProbe;
+      if (currentStatus === null) {
+        await refreshDrainSignal().catch((error: unknown) => {
+          syncDebug("event lane: append drain-signal probe failed", { error });
+        });
+      }
+    }
     const eventId = globalThis.crypto.randomUUID();
     const occurredAtUs = nowUs();
     const insert = queryBuilder()
@@ -728,7 +745,12 @@ export function createEventLaneRuntime<TRegistry extends SyncTableRegistry>(
 
     // The append resolves on DURABLE local enqueue under the store's declared durability — no special
     // casing: the INSERT above went through the same store as every other local write.
-    publishEmpty(false);
+    // A new append cannot precede an existing pending event's enqueue ordinal. Preserve that timestamp
+    // without another query. An unreadable initial probe leaves the age unknown, rather than assigning
+    // an older persisted event the age of this new append.
+    const oldestPendingAt =
+      currentStatus?.empty === true ? Number(occurredAtUs) / 1000 : currentStatus?.oldestPendingAt;
+    publishStatus({ empty: false, ...(oldestPendingAt != null ? { oldestPendingAt } : {}) });
     return { eventId, occurredAtUs, seq };
   };
 
@@ -1133,7 +1155,7 @@ export function createEventLaneRuntime<TRegistry extends SyncTableRegistry>(
       flushChain = next.catch(() => undefined);
       await next;
     },
-    outboxStatus: async () => ({ empty: await isOutboxEmpty() }),
+    outboxStatus: readOutboxStatus,
     onOutboxStatus: (listener) => {
       // Current state on subscribe (never a silent subscription), delivered EXACTLY once however the race
       // with the runtime's first read falls: if the state is already known, deliver now; if the initial
@@ -1145,12 +1167,12 @@ export function createEventLaneRuntime<TRegistry extends SyncTableRegistry>(
         listener(status);
       };
       statusListeners.add(deliver);
-      if (currentEmpty != null) {
-        deliver({ empty: currentEmpty });
+      if (currentStatus != null) {
+        deliver(currentStatus);
       } else {
         void initialProbe.then(() => {
-          if (!delivered && statusListeners.has(deliver) && currentEmpty != null) {
-            deliver({ empty: currentEmpty });
+          if (!delivered && statusListeners.has(deliver) && currentStatus != null) {
+            deliver(currentStatus);
           }
         });
       }

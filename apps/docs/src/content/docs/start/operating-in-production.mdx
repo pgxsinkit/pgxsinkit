@@ -200,6 +200,34 @@ How it recovers depends on _why_ it degraded:
   (answering `503`). The client refuses to align rather than holding, and reports the refusal through
   `onSyncError`. Recovery is an operator restart, after which clients re-subscribe and re-snapshot.
 
+## Showing sync health
+
+`onStatusChange` receives the same `SyncRuntimeStatus` in process and through a worker attachment.
+Its `lastReadAt` is the last successful read response in Unix epoch milliseconds, including an empty
+live long-poll response. A quiet connected app therefore keeps receiving confirmation. The value is
+`null` until the current read-cache generation has received a response. Older client releases omit it.
+Dropping the read cache starts a new generation and clears that confirmation.
+`readStartedAt` timestamps the start of this generation in epoch milliseconds, including after a reset,
+so a consumer can measure how long an app with no successful contact has been waiting.
+
+Contact-only callbacks are coalesced to at most one per second, with a trailing update for the final
+response in a burst. Phase and failure transitions publish immediately. No additional polling is needed.
+`client.status.lastReadAt` in process always holds the latest actual response time.
+
+Combine read health with `client.mutations.subscribeSummary` when displaying a global sync indicator.
+The summary's `oldestPendingAt` is the earliest enqueue time among pending, sending and retryable failed
+writes, in epoch milliseconds, or `null` when none remain. Conflict, quarantine and rejection counts
+provide their own action-required states. The aggregate uses the existing journal timestamps and works
+with stores created by earlier releases.
+
+`failureKind` identifies a proven `transport` or `local-database` failure. A local commit that exhausted
+its retries remains a database failure even if the server continues answering. Successful read traffic
+clears recoverable transport/authentication status. A generic initialization failure or a remote engine
+consistency failure can remain unclassified. Keep the accompanying error available for diagnosis.
+Confirmed local storage failures include corrupt or poisoned OPFS stores, exhausted storage limits,
+unreadable store metadata and a committed store that this engine home cannot access. Ordinary closed
+stores and storage-broker transport failures retain their separate lifecycle meaning.
+
 ## Watching the event lane's Outbox
 
 If your app appends events (the model is in [The event lane](/concepts/event-lane/)), the client gives you
@@ -208,11 +236,19 @@ side of them — batch caps, the fallback interval, backoff bounds, and the per-
 client's `events` option, documented under
 [Tuning the flush](/concepts/event-lane/#tuning-the-flush-client-config-never-the-registry).
 
-**The drain signal** is `client.onOutboxStatus(({ empty }) => …)` — the empty ↔ non-empty transitions, with
+**The drain signal** is `client.onOutboxStatus(({ empty, oldestPendingAt }) => …)` — the empty ↔ non-empty transitions
+and changes to the first pending event, with
 the current state delivered on subscribe (`await client.outboxStatus()` is the one-shot pull). "Empty" means
 nothing is awaiting a server verdict. Use it to invalidate a view that composes pending events with
 down-synced aggregates. It carries no count deliberately — a count that updates only on transitions is stale
 by construction — so query the Outbox table (`getOutboxTable(registry)`) if you want one.
+While nonempty, `oldestPendingAt` is the first pending event's enqueue time in Unix epoch milliseconds,
+read in sequence order through an indexed, bounded probe. It is absent when empty. Appending another
+event preserves the first event's timestamp without an extra query. A partial drain can advance the
+timestamp even when the Outbox stays nonempty. Include this lane alongside ordinary mutations in a
+global sync indicator.
+If the initial status probe fails, a valid append still succeeds. Its status can report nonempty with
+an unknown timestamp until a later probe succeeds.
 
 If that composed view **dips** between the ack and your consumer's fold, that is the gap
 [the acked ledger](/concepts/event-lane/#the-acked-ledger-keeping-an-acked-row-a-little-longer) closes:
