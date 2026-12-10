@@ -39,6 +39,8 @@ import {
   type MutationBatchItem,
   type MutationDetail,
   type PgwasmClient,
+  type QuarantinedMutationRetryInspection,
+  type QuarantinedMutationRetryResult,
   type SubscribeLiveRowsInput,
   type SyncClient,
   type SyncTransaction,
@@ -612,6 +614,7 @@ const MUTATION_RPC_OPS: ReadonlySet<RpcOp> = new Set<RpcOp>([
   "flush",
   "reconcile",
   "retryFailed",
+  "retryQuarantinedMutation",
   "recoverSending",
   "discardConflict",
   "discardQuarantined",
@@ -2504,6 +2507,9 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
     flush: (table) => rpc<void>("flush", [table]),
     reconcile: (table) => rpc<void>("reconcile", [table]),
     retryFailed: (table) => rpc<void>("retryFailed", [table]),
+    inspectQuarantinedMutationRetry: (request) =>
+      rpc<QuarantinedMutationRetryInspection>("inspectQuarantinedMutationRetry", [request]),
+    retryQuarantinedMutation: (request) => rpc<QuarantinedMutationRetryResult>("retryQuarantinedMutation", [request]),
     recoverSending: (table) => rpc<void>("recoverSending", [table]),
     readMutationDetails: (table) => rpc<MutationDetail[]>("readMutationDetails", [table]),
     // Inspection reads run in the worker (ADR-0032 S2) — the same surface as the in-process client. `pgwasm`

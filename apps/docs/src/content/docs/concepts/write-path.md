@@ -132,6 +132,21 @@ Reconnection wakes convergence. If the connection drops after a request was disp
 the journal retains evidence of that attempt. Inspect the authoritative record before
 re-authoring a change whose delivery is uncertain.
 
+An app can offer a supervised retry for a specific create operation whose server handler
+is idempotent for the original entity ID and payload. Configure
+`allowQuarantinedMutationRetry` in the engine that owns the journal, including the worker
+entry when using a SharedWorker. The callback receives the saved table, entity key, operation
+and payload. Accept only the inputs covered by the server's idempotency guarantee. Return
+`true` to authorize or `{ preview: { ... } }` to authorize and select display fields for the app.
+
+Call `client.inspectQuarantinedMutationRetry({ table, mutationId, attemptCount })` to check a
+reviewed entry. Inspection makes no changes and returns only the eligible entity key and any
+selected display fields. After showing the change and getting confirmation, call
+`client.retryQuarantinedMutation({ table, mutationId, attemptCount })` with the attempt
+count the user reviewed. The engine checks the row and policy again and submits only that change.
+Concurrent or stale confirmations can be refused. A lost response leaves the edit
+quarantined for review. Show success only for an acknowledged result.
+
 Both discards do the same thing for their status: delete the entity's terminal journal rows and clear
 its kept overlay row, so the read model falls back to the synced (server) value and the entity **accepts
 new mutations again** (a lingering terminal row otherwise blocks a re-create and chains a later update

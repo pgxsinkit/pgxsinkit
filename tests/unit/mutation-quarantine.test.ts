@@ -454,6 +454,158 @@ describe("mutation quarantine (ADR-0006)", () => {
   });
 });
 
+describe("supervised retry of a quarantined create", () => {
+  const id = "01963227-d4c7-72db-b858-f89f6af80100";
+
+  async function setup(allow: () => boolean | { preview: Record<string, string> } = () => true) {
+    const { db, runtime } = await createAuthorsRuntime({
+      maxMutationAttempts: 1,
+      allowQuarantinedMutationRetry: (candidate) =>
+        candidate.table === "authors" &&
+        candidate.kind === "create" &&
+        candidate.payload["name"] === "Original" &&
+        allow(),
+    });
+    const originalFetch = globalThis.fetch;
+    let firstBody: string | undefined;
+    globalThis.fetch = (async (_request: unknown, init?: RequestInit) => {
+      firstBody = String(init?.body);
+      throw new TypeError("Load failed");
+    }) as unknown as typeof fetch;
+    try {
+      await runtime.create("authors", { id, name: "Original" });
+      await runtime.flush("authors");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    const [detail] = await runtime.readMutationDetails("authors");
+    expect(detail).toMatchObject({ status: "quarantined", attemptCount: 1, lastHttpStatus: null });
+    return {
+      db,
+      runtime,
+      firstBody,
+      request: { table: "authors" as const, mutationId: detail!.mutationId, attemptCount: detail!.attemptCount },
+    };
+  }
+
+  it("returns only the policy's display fields without changing the journal or sending a request", async () => {
+    let allowed = true;
+    const { runtime, request } = await setup(() => allowed && { preview: { record: "Approved display label" } });
+    const ack = attributedRejectFetch([]);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = ack as unknown as typeof fetch;
+    try {
+      expect(await runtime.inspectQuarantinedMutationRetry(request)).toEqual({
+        status: "eligible",
+        entityKey: { id },
+        preview: { record: "Approved display label" },
+      });
+      expect((await runtime.readMutationDetails("authors"))[0]).toMatchObject({
+        status: "quarantined",
+        attemptCount: 1,
+      });
+
+      allowed = false;
+      expect(await runtime.retryQuarantinedMutation(request)).toEqual({ status: "refused", reason: "not-eligible" });
+      expect(ack).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("resends the original envelope and settles only the authorized journal row", async () => {
+    const { runtime, firstBody, request } = await setup();
+    await runtime.create("authors", { id: "01963227-d4c7-72db-b858-f89f6af80101", name: "Unrelated pending" });
+    const ack = attributedRejectFetch([]);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = ack as unknown as typeof fetch;
+    try {
+      expect(await runtime.retryQuarantinedMutation(request)).toEqual({ status: "acked" });
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(ack.mock.calls[0]?.[1]?.body).toBe(firstBody!);
+      const journal = await runtime.readMutationDetails("authors");
+      expect(journal.find((row) => row.mutationId === request.mutationId)).toMatchObject({
+        status: "acked",
+        attemptCount: 2,
+      });
+      expect(journal.find((row) => row.entityKey["id"] !== id)).toMatchObject({ status: "pending", attemptCount: 0 });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it.each(["successor", "restored"])("refuses a %s row without posting", async (reason) => {
+    const { runtime, request } = await setup();
+    if (reason === "successor") await runtime.update("authors", { id }, { name: "Later edit" });
+    else await runtime.quarantineRecovered("authors");
+    const ack = attributedRejectFetch([]);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = ack as unknown as typeof fetch;
+    try {
+      expect(await runtime.inspectQuarantinedMutationRetry(request)).toEqual({
+        status: "refused",
+        reason: "not-eligible",
+      });
+      expect(await runtime.retryQuarantinedMutation(request)).toEqual({ status: "refused", reason: "not-eligible" });
+      expect(ack).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("keeps uncertainty quarantined and rejects a concurrent stale confirmation", async () => {
+    const { runtime, request } = await setup();
+    const networkError = mock(async () => {
+      throw new TypeError("Load failed");
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = networkError as unknown as typeof fetch;
+    try {
+      const [first, second] = await Promise.all([
+        runtime.retryQuarantinedMutation(request),
+        runtime.retryQuarantinedMutation(request),
+      ]);
+      expect(first).toEqual({ status: "unconfirmed", reason: "Load failed" });
+      expect(second).toEqual({ status: "refused", reason: "not-eligible" });
+      expect(networkError).toHaveBeenCalledTimes(1);
+      await runtime.flush("authors");
+      expect(networkError).toHaveBeenCalledTimes(1);
+      expect((await runtime.readMutationDetails("authors"))[0]).toMatchObject({
+        status: "quarantined",
+        attemptCount: 2,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("keeps a definitive server denial quarantined and ineligible for another retry", async () => {
+    const { runtime, request } = await setup();
+    const denial = rejectingFetch(422, "Server policy denied this create");
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const response = await denial(input, init);
+      const body = (await response.json()) as { acks: Record<string, unknown>[] };
+      return Response.json({
+        acks: body.acks.map((ack) => ({ ...ack, tableName: "authors", entityKey: { id }, mutationSeq: 1 })),
+      });
+    }) as typeof fetch;
+    try {
+      expect(await runtime.retryQuarantinedMutation(request)).toEqual({
+        status: "quarantined",
+        reason: "Server policy denied this create",
+      });
+      expect(await runtime.retryQuarantinedMutation({ ...request, attemptCount: 2 })).toEqual({
+        status: "refused",
+        reason: "not-eligible",
+      });
+      expect(denial).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
 // ADR-0006 addendum (2026-07-06): `discardQuarantined` closes the disposition asymmetry — quarantine
 // now has a real rollback, exactly symmetric to `discardConflict`. Clearing the quarantined journal
 // rows + kept overlay removes the phantom optimistic row from the read model and unblocks a later

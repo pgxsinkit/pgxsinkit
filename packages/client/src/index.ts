@@ -91,6 +91,11 @@ import {
   type MutationBatchItem,
   type MutationDetail,
   type MutationKind,
+  type QuarantinedMutationRetryCandidate,
+  type QuarantinedMutationRetryInspection,
+  type QuarantinedMutationRetryPolicy,
+  type QuarantinedMutationRetryRequest,
+  type QuarantinedMutationRetryResult,
   type WriteUnit,
 } from "./mutation";
 import { createMutationsApi, type MutationsApi } from "./mutations-api";
@@ -1251,6 +1256,8 @@ export interface CreateSyncClientOptions<TRegistry extends SyncTableRegistry> {
    * (ADR-0005 congestion policy). Defaults to the library's built-in cap.
    */
   maxMutationAttempts?: number;
+  /** Explicitly authorize retry for standalone creates whose server operation is idempotent by entity and payload. */
+  allowQuarantinedMutationRetry?: QuarantinedMutationRetryPolicy<SyncTableName<TRegistry>>;
   /**
    * Invoked when mutations are quarantined (permanently rejected by the server, terminal). The library
    * surfaces them here rather than silently dropping or retry-looping (ADR-0006). Surface, then either
@@ -1665,6 +1672,14 @@ export interface SyncClient<TRegistry extends SyncTableRegistry> {
   flush: (table?: SyncTableName<TRegistry>) => Promise<void>;
   reconcile: (table?: SyncTableName<TRegistry>) => Promise<void>;
   retryFailed: (table?: SyncTableName<TRegistry>) => Promise<void>;
+  /** Review current eligibility and optional app-selected display fields without changing or sending the row. */
+  inspectQuarantinedMutationRetry: (
+    request: QuarantinedMutationRetryRequest<SyncTableName<TRegistry>>,
+  ) => Promise<QuarantinedMutationRetryInspection>;
+  /** Send one reviewed, opt-in quarantined create without releasing it into normal automatic convergence. */
+  retryQuarantinedMutation: (
+    request: QuarantinedMutationRetryRequest<SyncTableName<TRegistry>>,
+  ) => Promise<QuarantinedMutationRetryResult>;
   recoverSending: (table?: SyncTableName<TRegistry>) => Promise<void>;
   readMutationDetails: (table?: SyncTableName<TRegistry>) => Promise<MutationDetail[]>;
   mutate: {
@@ -1973,8 +1988,18 @@ export interface SyncClient<TRegistry extends SyncTableRegistry> {
   exportData: (options?: DataExportOptions) => Promise<DataExportResult>;
 }
 
-export type { MutationBatchItem, MutationDetail, MutationDiagnostics, MutationKind, MutationSummary };
-
+export type {
+  MutationBatchItem,
+  MutationDetail,
+  MutationDiagnostics,
+  MutationKind,
+  MutationSummary,
+  QuarantinedMutationRetryCandidate,
+  QuarantinedMutationRetryInspection,
+  QuarantinedMutationRetryPolicy,
+  QuarantinedMutationRetryRequest,
+  QuarantinedMutationRetryResult,
+};
 /**
  * The structured-clone-safe subset of pgwasm's `QueryOptions` the inspection surface carries. Kept
  * narrow ON PURPOSE: on a worker-attached client the options object crosses the bridge via
@@ -2865,6 +2890,9 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     ...(options.getAuthToken ? { getAuthToken: options.getAuthToken } : {}),
     ...(writePathHeaders ? { requestHeaders: writePathHeaders } : {}),
     ...(options.maxMutationAttempts != null ? { maxMutationAttempts: options.maxMutationAttempts } : {}),
+    ...(!restoreBoot && options.allowQuarantinedMutationRetry
+      ? { allowQuarantinedMutationRetry: options.allowQuarantinedMutationRetry }
+      : {}),
     ...(options.onQuarantine ? { onQuarantine: options.onQuarantine } : {}),
     ...(options.onConflict ? { onConflict: options.onConflict } : {}),
     ...(options.onReject ? { onReject: options.onReject } : {}),
@@ -3869,6 +3897,14 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     retryFailed: async (table) => {
       await writeReady;
       return mutationRuntime.retryFailed(table);
+    },
+    inspectQuarantinedMutationRetry: async (request) => {
+      await writeReady;
+      return mutationRuntime.inspectQuarantinedMutationRetry(request);
+    },
+    retryQuarantinedMutation: async (request) => {
+      await writeReady;
+      return mutationRuntime.retryQuarantinedMutation(request);
     },
     recoverSending: async (table) => {
       await writeReady;

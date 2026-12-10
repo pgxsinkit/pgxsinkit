@@ -85,6 +85,7 @@ import type {
   BatchMutationAck,
   MutationAck,
   MutationDiagnostics,
+  MutationEnvelope,
   MutationRejection,
   SyncTableCreateInput,
   SyncTableEntry,
@@ -95,6 +96,7 @@ import type {
   WriteMode,
 } from "@pgxsinkit/contracts";
 import {
+  batchMutationAckSchema,
   batchMutationErrorSchema,
   buildOverlayResolutionBarrier,
   fingerprintRegistry,
@@ -175,6 +177,41 @@ export interface MutationDetail {
   registryVersion: string;
 }
 
+export interface QuarantinedMutationRetryRequest<TTable extends string = string> {
+  table: TTable;
+  mutationId: string;
+  /** The attempt count shown when the user reviewed the journal entry. */
+  attemptCount: number;
+}
+
+export interface QuarantinedMutationRetryCandidate<TTable extends string = string> {
+  table: TTable;
+  kind: "create";
+  entityKey: Readonly<Record<string, string>>;
+  /** The immutable authored create value, using the registry's property names. */
+  payload: Readonly<Record<string, unknown>>;
+}
+
+export type QuarantinedMutationRetryPolicy<TTable extends string = string> = (
+  candidate: QuarantinedMutationRetryCandidate<TTable>,
+) => boolean | { preview: Readonly<Record<string, string>> };
+
+type QuarantinedMutationRetryRefusal = { status: "refused"; reason: "disabled" | "offline" | "not-eligible" };
+
+export type QuarantinedMutationRetryInspection =
+  | QuarantinedMutationRetryRefusal
+  | {
+      status: "eligible";
+      entityKey: Readonly<Record<string, string>>;
+      /** Optional display fields explicitly selected by the trusted policy. */
+      preview?: Readonly<Record<string, string>>;
+    };
+
+export type QuarantinedMutationRetryResult =
+  | { status: "acked" }
+  | QuarantinedMutationRetryRefusal
+  | { status: "conflicted" | "quarantined" | "unconfirmed"; reason: string };
+
 export interface MutationDb {
   exec: (sql: string) => Promise<unknown>;
   query: <TRow extends Record<string, unknown> = Record<string, unknown>>(
@@ -212,6 +249,8 @@ export interface CreateMutationRuntimeOptions<TRegistry extends SyncTableRegistr
   flushBatchSize?: number;
   /** Limit the pre-upgrade drain to optimistic writes with no recorded send attempt. */
   onlyUnattempted?: boolean;
+  /** Authorize specific creates whose server operation is idempotent for the same immutable payload and entity. */
+  allowQuarantinedMutationRetry?: QuarantinedMutationRetryPolicy<SyncTableName<TRegistry>>;
   /**
    * Invoked after a flush whenever mutations transition to `quarantined` (terminal,
    * permanently rejected). Receives the newly-quarantined details so the app can surface
@@ -393,6 +432,12 @@ export interface MutationRuntime<TRegistry extends SyncTableRegistry> {
    */
   abortInFlight: () => void;
   retryFailed: (table?: SyncTableName<TRegistry>) => Promise<void>;
+  inspectQuarantinedMutationRetry: (
+    request: QuarantinedMutationRetryRequest<SyncTableName<TRegistry>>,
+  ) => Promise<QuarantinedMutationRetryInspection>;
+  retryQuarantinedMutation: (
+    request: QuarantinedMutationRetryRequest<SyncTableName<TRegistry>>,
+  ) => Promise<QuarantinedMutationRetryResult>;
   recoverSending: (table?: SyncTableName<TRegistry>) => Promise<void>;
   /**
    * Boot-time journal recovery driven by the durable recovery-required marker. The
@@ -520,6 +565,7 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
   const flushBatchSize = options.flushBatchSize ?? DEFAULT_FLUSH_BATCH_SIZE;
   const registryVersion = options.registryVersion ?? fingerprintRegistry(options.registry);
   let flushQueue = Promise.resolve();
+  const supervisedRetryEntities = new Set<string>();
 
   // Teardown halt (see stop()/destroy()): a disposed runtime stops ALL activity at once. The signal is
   // fired once by abortInFlight() and never reset. Every write-path fetch rides it (aborting an in-flight
@@ -1084,6 +1130,17 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
     }
   };
 
+  const reviewQuarantinedRetry = async (
+    request: QuarantinedMutationRetryRequest<SyncTableName<TRegistry>>,
+  ): Promise<EligibleQuarantinedMutationRetry | QuarantinedMutationRetryRefusal> => {
+    const authorize = options.allowQuarantinedMutationRetry;
+    if (!authorize) return { status: "refused", reason: "disabled" };
+    if (!isQuarantinedRetryRequest(request)) return { status: "refused", reason: "not-eligible" };
+    const context = Object.hasOwn(tableContexts, request.table) ? tableContexts[request.table] : undefined;
+    if (!context) return { status: "refused", reason: "not-eligible" };
+    return readQuarantinedRetry({ db: options.db, context, request, registryVersion, authorize });
+  };
+
   const runtime: MutationRuntime<TRegistry> = {
     registryVersion,
     create: async (table, input) => {
@@ -1141,10 +1198,58 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
       const context = getTableContext(table);
       const entityKey = normalizeEntityKey(context, entityKeyInput);
       const entityKeyJson = serializeEntityKey(entityKey);
+      if (supervisedRetryEntities.has(`${context.key}:${entityKeyJson}`)) {
+        throw new Error("A supervised retry is in progress for this quarantined mutation");
+      }
 
       // Symmetric to discardConflict — retire the entity's `quarantined` journal rows and clear the
       // kept overlay behind the same owed-guard, so a permanently-rejected write is a real rollback.
       await discardTerminalEntity(options.db, context, entityKey, entityKeyJson, "quarantined");
+    },
+    inspectQuarantinedMutationRetry: async (request) => {
+      const inspected = await reviewQuarantinedRetry(request);
+      if (inspected.status === "refused") return inspected;
+      return {
+        status: "eligible",
+        entityKey: inspected.envelope.entityKey,
+        ...(inspected.preview ? { preview: inspected.preview } : {}),
+      };
+    },
+    retryQuarantinedMutation: async (request) => {
+      if (!options.allowQuarantinedMutationRetry) return { status: "refused", reason: "disabled" };
+      if (!isQuarantinedRetryRequest(request)) return { status: "refused", reason: "not-eligible" };
+      const reviewed = { table: request.table, mutationId: request.mutationId, attemptCount: request.attemptCount };
+      const work = flushQueue.then(async () => {
+        const inspected = await reviewQuarantinedRetry(reviewed);
+        if (inspected.status === "refused") return { outcome: inspected };
+        const outcome = await retryOneQuarantinedCreate({
+          db: options.db,
+          inspected,
+          batchMutationUrl: mutationUrls.batch,
+          resolveAuthToken,
+          requestHeaders: options.requestHeaders,
+          signal: disposeController.signal,
+          activeEntities: supervisedRetryEntities,
+        });
+        return { outcome, context: inspected.context };
+      });
+      flushQueue = work.then(
+        () => undefined,
+        () => undefined,
+      );
+      const { outcome, context } = await work;
+
+      const report =
+        outcome.status === "conflicted"
+          ? options.onConflict
+          : outcome.status === "quarantined"
+            ? options.onQuarantine
+            : undefined;
+      if (report && context) {
+        const details = await readMutationDetailsForContexts(options.db, [context], new Set([reviewed.mutationId]));
+        if (details.length > 0) await report(details);
+      }
+      return outcome;
     },
     flush: async (table) => {
       const nextFlush = flushQueue.then(() => runFlush(table));
@@ -1616,6 +1721,19 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
 
       for (const context of contexts) {
         const journal = context.tables.journal;
+        const restoredQuarantine = queryBuilder
+          .update(journal)
+          .set({
+            lastError: sql`${"Quarantined on restore: "}::text || COALESCE(${journal.lastError}, '')`,
+          })
+          .where(
+            and(
+              eq(journal.status, "quarantined"),
+              sql`COALESCE(${journal.lastError}, '') NOT LIKE ${"Quarantined on restore:%"}`,
+            ),
+          )
+          .toSQL();
+        await options.db.query(restoredQuarantine.sql, restoredQuarantine.params as unknown[]);
         const query = queryBuilder
           .update(journal)
           .set({
@@ -2755,6 +2873,303 @@ async function deferSendingRows(
   }
 }
 
+async function postMutationBatch(
+  url: string,
+  mutations: MutationEnvelope[],
+  getAuthToken: (() => Promise<string | undefined>) | undefined,
+  requestHeaders: Record<string, string> | undefined,
+  signal: AbortSignal | undefined,
+  claim: () => boolean | Promise<boolean>,
+  refreshRejectedToken = true,
+): Promise<Response | undefined> {
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const authStart = now();
+  const token = await raceAbort(getAuthToken?.() ?? Promise.resolve(undefined), signal);
+  assertBrowserOnline();
+  signal?.throwIfAborted();
+  if (!(await claim())) return undefined;
+
+  const fetchStart = now();
+  syncDebug("board-write auth token resolved", { ms: Math.round(fetchStart - authStart) });
+  const body = jsonStringifyPayload({ mutations });
+  const post = (authToken: string | undefined) =>
+    fetch(url, {
+      method: "POST",
+      headers: buildRequestHeaders(authToken, requestHeaders),
+      body,
+      signal: signal ?? null,
+    });
+  let response = await post(token);
+  if (refreshRejectedToken && getAuthToken && [401, 403].includes(response.status)) {
+    const freshToken = await raceAbort(getAuthToken(), signal);
+    assertBrowserOnline();
+    response = await post(freshToken);
+  }
+  syncDebug("board-write responded", { status: response.status, ms: Math.round(now() - fetchStart) });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new MutationRequestError(
+      text.length > 0 ? text : `Bulk write responded with ${response.status}`,
+      response.status,
+      parseBatchRejections(text),
+    );
+  }
+  return response;
+}
+
+const quarantinedTransportErrors = new Set([
+  "Failed to fetch",
+  "Load failed",
+  "Network connection lost",
+  "Network request failed",
+  "NetworkError when attempting to fetch resource.",
+]);
+
+/** Recognize recorded browser transport errors eligible for further review as a supervised retry. */
+function isUnconfirmedMutationTransportError(lastError: string | null): boolean {
+  return lastError !== null && quarantinedTransportErrors.has(lastError);
+}
+
+function isQuarantinedRetryRequest(request: unknown): request is QuarantinedMutationRetryRequest {
+  return (
+    isRecord(request) &&
+    typeof request["table"] === "string" &&
+    typeof request["mutationId"] === "string" &&
+    /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu.test(request["mutationId"]) &&
+    typeof request["attemptCount"] === "number" &&
+    Number.isInteger(request["attemptCount"]) &&
+    request["attemptCount"] > 0 &&
+    request["attemptCount"] < 2 ** 31 - 1
+  );
+}
+
+interface EligibleQuarantinedMutationRetry {
+  status: "eligible";
+  context: TableContext;
+  row: PendingBatchRow;
+  envelope: MutationEnvelope;
+  matchesOriginal: SQL | undefined;
+  preview?: Readonly<Record<string, string>>;
+}
+
+async function readQuarantinedRetry<TTable extends string>(options: {
+  db: MutationDb;
+  context: TableContext;
+  request: QuarantinedMutationRetryRequest<TTable>;
+  registryVersion: string;
+  authorize: QuarantinedMutationRetryPolicy<TTable>;
+}): Promise<EligibleQuarantinedMutationRetry | QuarantinedMutationRetryRefusal> {
+  const { db, context, request } = options;
+  const ineligible = { status: "refused", reason: "not-eligible" } as const;
+  if (isBrowserOffline()) return { status: "refused", reason: "offline" };
+  if (context.entry.writeMode === "pessimistic") return ineligible;
+
+  const journal = context.tables.journal;
+  const sibling = alias(journal, "sibling");
+  const matchesOriginal = and(
+    eq(journal.mutationId, request.mutationId),
+    eq(journal.status, "quarantined"),
+    eq(journal.mutationKind, "create"),
+    eq(journal.attemptCount, request.attemptCount),
+    eq(journal.registryVersion, options.registryVersion),
+    isNull(journal.writeUnit),
+    isNull(journal.writeMode),
+    isNull(journal.lastHttpStatus),
+    isNull(journal.serverUpdatedAtUs),
+    isNull(journal.conflictReason),
+    isNull(journal.ackedAtUs),
+    notExists(
+      queryBuilder
+        .select({ one: sql`1` })
+        .from(sibling)
+        .where(and(eq(sibling.entityKeyJson, journal.entityKeyJson), ne(sibling.mutationId, journal.mutationId))),
+    ),
+  );
+  const select = queryBuilder
+    .select({
+      ...buildPendingRowsProjection(context),
+      baseServerVersion: sql<string | null>`${journal.baseServerVersion}::text`.as("baseServerVersion"),
+    })
+    .from(journal)
+    .where(matchesOriginal)
+    .toSQL();
+  const [row] = (await db.query<PendingBatchRow>(select.sql, select.params as unknown[])).rows;
+  if (!row?.lastError || !isUnconfirmedMutationTransportError(row.lastError) || !row.sentAtUs) return ineligible;
+
+  let storedKey: unknown;
+  let authored: unknown;
+  try {
+    storedKey = JSON.parse(row.entityKeyJson) as unknown;
+    authored = JSON.parse(row.payloadJson) as unknown;
+  } catch {
+    return ineligible;
+  }
+  if (!isRecord(storedKey) || !Object.values(storedKey).every((part) => typeof part === "string")) return ineligible;
+  if (!isRecord(authored)) return ineligible;
+  const entityKey = storedKey as Record<string, string>;
+  const value = authored["value"];
+  if (authored["kind"] !== "create" || !isRecord(value)) return ineligible;
+  const envelope: MutationEnvelope = {
+    tableName: context.entry.shape?.tableName ?? context.key,
+    entityKey,
+    mutationId: row.mutationId,
+    mutationSeq: row.mutationSeq,
+    kind: "create",
+    payload: toSqlColumnPayload(context, stripManagedFields(context, value, "create")),
+    clientTimestampUs: row.sentAtUs,
+    ...(row.baseServerVersion != null ? { baseServerVersion: row.baseServerVersion } : {}),
+  };
+  let permission: ReturnType<QuarantinedMutationRetryPolicy<TTable>>;
+  try {
+    permission = options.authorize({
+      table: request.table,
+      kind: "create",
+      entityKey: { ...entityKey },
+      payload: structuredClone(value),
+    });
+  } catch {
+    return ineligible;
+  }
+  if (permission !== true && (!isRecord(permission) || !isRecord(permission.preview))) return ineligible;
+  const preview =
+    permission === true
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(permission.preview).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+        );
+  return { status: "eligible", context, row, envelope, matchesOriginal, ...(preview ? { preview } : {}) };
+}
+
+async function retryOneQuarantinedCreate(options: {
+  db: MutationDb;
+  inspected: EligibleQuarantinedMutationRetry;
+  batchMutationUrl: string;
+  resolveAuthToken: () => Promise<string | undefined>;
+  requestHeaders: Record<string, string> | undefined;
+  signal: AbortSignal;
+  activeEntities: Set<string>;
+}): Promise<QuarantinedMutationRetryResult> {
+  const {
+    db,
+    signal,
+    inspected: { context, row, envelope, matchesOriginal },
+  } = options;
+  const journal = context.tables.journal;
+  const ineligible = { status: "refused", reason: "not-eligible" } as const;
+  const entity = `${context.key}:${row.entityKeyJson}`;
+  options.activeEntities.add(entity);
+  const attemptCount = row.attemptCount + 1;
+  let claimed = false;
+  let result: QuarantinedMutationRetryResult;
+  let settlement: Omit<MutationStatusUpdate, "mutationId" | "attemptCount" | "updatedAtUs">;
+  try {
+    try {
+      const reply = await postMutationBatch(
+        options.batchMutationUrl,
+        [envelope],
+        options.resolveAuthToken,
+        options.requestHeaders,
+        signal,
+        async () => {
+          // Stay durably quarantined even if delivery or settlement is interrupted. Claim exactly
+          // the reviewed version and atomically refuse another journal row for the entity.
+          const claim = queryBuilder
+            .update(journal)
+            .set({ attemptCount, updatedAtUs: nowMicroseconds() })
+            .where(
+              and(
+                matchesOriginal,
+                eq(journal.entityKeyJson, row.entityKeyJson),
+                eq(journal.mutationSeq, row.mutationSeq),
+                eq(journal.payloadJson, row.payloadJson),
+                eq(journal.lastError, row.lastError!),
+                eq(journal.sentAtUs, row.sentAtUs!),
+                row.baseServerVersion == null
+                  ? isNull(journal.baseServerVersion)
+                  : eq(journal.baseServerVersion, row.baseServerVersion),
+              ),
+            )
+            .returning({ mutationId: journal.mutationId })
+            .toSQL();
+          claimed = (await db.query(claim.sql, claim.params as unknown[])).rows.length === 1;
+          return claimed;
+        },
+        false,
+      );
+      if (!reply) return ineligible;
+      const parsed = batchMutationAckSchema.safeParse(await reply.json());
+      const ack = parsed.success && parsed.data.acks.length === 1 ? parsed.data.acks[0] : undefined;
+      if (
+        !ack ||
+        ack.mutationId !== envelope.mutationId ||
+        ack.mutationSeq !== envelope.mutationSeq ||
+        ack.tableName !== envelope.tableName ||
+        serializeEntityKey(ack.entityKey) !== row.entityKeyJson
+      ) {
+        throw new Error("The server did not acknowledge the exact mutation");
+      }
+
+      if (ack.status === "acked") {
+        result = { status: "acked" };
+        settlement = {
+          status: "acked",
+          ackedAtUs: nowMicroseconds(),
+          replaceAckedAtUs: true,
+          serverUpdatedAtUs: ack.serverUpdatedAtUs ?? null,
+          replaceServerUpdatedAtUs: true,
+          lastHttpStatus: 200,
+        };
+      } else {
+        const reason = ack.rejectionReason ?? ack.conflictReason ?? "The server declined the mutation";
+        const httpStatus = ack.httpStatus ?? null;
+        const status = ack.status === "conflicted" ? "conflicted" : "quarantined";
+        const definitive = ack.status !== "failed" || classifyFailureStatus(httpStatus) === "quarantined";
+        result = { status: definitive ? status : "unconfirmed", reason };
+        settlement = { status, lastError: reason, lastHttpStatus: httpStatus, conflictReason: reason };
+        if (ack.status === "conflicted") {
+          settlement.serverUpdatedAtUs = ack.serverUpdatedAtUs ?? null;
+          settlement.replaceServerUpdatedAtUs = true;
+        }
+      }
+    } catch (error) {
+      if (!claimed) {
+        if (isBrowserOffline()) return { status: "refused", reason: "offline" };
+        return { status: "unconfirmed", reason: error instanceof Error ? error.message : "Could not start the retry" };
+      }
+      const attributed =
+        error instanceof MutationRequestError
+          ? error.rejections?.find(
+              (rejection) =>
+                rejection.mutationId === envelope.mutationId &&
+                rejection.mutationSeq === envelope.mutationSeq &&
+                rejection.tableName === envelope.tableName,
+            )
+          : undefined;
+      const reason =
+        attributed?.reason ?? (error instanceof Error ? error.message : "The retry could not be confirmed");
+      const httpStatus = error instanceof MutationRequestError ? error.status : null;
+      result = {
+        status: attributed && classifyFailureStatus(httpStatus) === "quarantined" ? "quarantined" : "unconfirmed",
+        reason,
+      };
+      settlement = { status: "quarantined", lastError: reason, lastHttpStatus: httpStatus };
+    }
+
+    await applyMutationStatusUpdates(db, context, [
+      {
+        ...settlement,
+        mutationId: row.mutationId,
+        attemptCount,
+        updatedAtUs: nowMicroseconds(),
+      },
+    ]);
+    if (result.status === "acked") await reconcileTable(db, context);
+    return result;
+  } finally {
+    options.activeEntities.delete(entity);
+  }
+}
+
 async function flushBatch(
   db: MutationDb,
   tableContexts: Record<string, TableContext>,
@@ -2874,57 +3289,18 @@ async function flushBatch(
     };
   });
 
-  let responseOk = false;
   let acksByMutationId: Map<string, BatchMutationAck["acks"][number]> = new Map();
   let requestDispatched = false;
   try {
-    // Resolve the auth token and the network round-trip separately: in the board, `getAuthToken` calls
-    // `supabase.auth.getSession()` per send, which can itself stall (token refresh) and would otherwise
-    // be invisibly folded into "the write was slow".
-    const authStart = typeof performance !== "undefined" ? performance.now() : Date.now();
-    const authToken = await raceAbort(getAuthToken?.() ?? Promise.resolve(undefined), signal);
-    assertBrowserOnline();
-    const fetchStart = typeof performance !== "undefined" ? performance.now() : Date.now();
-    syncDebug("board-write auth token resolved", { ms: Math.round(fetchStart - authStart) });
-
-    signal?.throwIfAborted();
-    requestDispatched = true;
-    let response = await fetch(batchMutationUrl, {
-      method: "POST",
-      headers: buildRequestHeaders(authToken, requestHeaders),
-      body: jsonStringifyPayload({ mutations }),
-      signal: signal ?? null,
+    const response = await postMutationBatch(batchMutationUrl, mutations, getAuthToken, requestHeaders, signal, () => {
+      requestDispatched = true;
+      return true;
     });
-
-    if ([401, 403].includes(response.status) && getAuthToken) {
-      const retryToken = await raceAbort(getAuthToken(), signal);
-      assertBrowserOnline();
-      response = await fetch(batchMutationUrl, {
-        method: "POST",
-        headers: buildRequestHeaders(retryToken, requestHeaders),
-        body: jsonStringifyPayload({ mutations }),
-        signal: signal ?? null,
-      });
-    }
-
-    const fetchEnd = typeof performance !== "undefined" ? performance.now() : Date.now();
-    syncDebug("board-write responded", { status: response.status, ms: Math.round(fetchEnd - fetchStart) });
-
-    if (response.ok) {
-      const responseJson = (await response.json()) as BatchMutationAck;
-      responseOk = true;
-      acksByMutationId = new Map(responseJson.acks.map((ack) => [ack.mutationId, ack]));
-      syncDebug("board-write acks", {
-        acks: responseJson.acks.map((ack) => `${ack.mutationId.slice(0, 8)}:${ack.status}`),
-      });
-    } else {
-      const text = await response.text().catch(() => "");
-      throw new MutationRequestError(
-        text.length > 0 ? text : `Bulk write responded with ${response.status}`,
-        response.status,
-        parseBatchRejections(text),
-      );
-    }
+    const responseJson = (await response!.json()) as BatchMutationAck;
+    acksByMutationId = new Map(responseJson.acks.map((ack) => [ack.mutationId, ack]));
+    syncDebug("board-write acks", {
+      acks: responseJson.acks.map((ack) => `${ack.mutationId.slice(0, 8)}:${ack.status}`),
+    });
   } catch (error) {
     if (shouldDeferSend(error, signal)) {
       await deferSendingRows(db, pendingByTable, requestDispatched, error);
@@ -3006,15 +3382,6 @@ async function flushBatch(
       );
     }
 
-    return {
-      processedCount: pending.length,
-      affectedContexts: [...new Set(pending.map((row) => row.context))],
-      quarantinedMutationIds,
-      conflictedMutationIds,
-    };
-  }
-
-  if (!responseOk) {
     return {
       processedCount: pending.length,
       affectedContexts: [...new Set(pending.map((row) => row.context))],

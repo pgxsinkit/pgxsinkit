@@ -304,6 +304,8 @@ export type RpcOp =
   | "flush"
   | "reconcile"
   | "retryFailed"
+  | "inspectQuarantinedMutationRetry"
+  | "retryQuarantinedMutation"
   | "recoverSending"
   | "discardConflict"
   | "discardQuarantined"

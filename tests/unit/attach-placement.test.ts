@@ -394,14 +394,15 @@ describe("a relocation notice settles in-flight ops by outcome (invariant 5)", (
     });
     await client.ready;
 
-    // Four in-flight ops the SW never answers: a MUTATION (flush), a READ (rawQuery), and the two
-    // WRITE-CAPABLE raw ops — `rawExec` and `rawTransaction`. Both settle UNKNOWN: a write they issued may
-    // have applied locally, and for the transaction atomicity only says the store is in one of two states —
-    // not which one a tab that lost the response is looking at. Never retry-safe.
+    // The SW withholds every response. An inspection or raw read can be repeated, while a dispatched
+    // write might already have changed the journal or database.
     let mutErr: unknown;
     let readErr: unknown;
     let execErr: unknown;
     let txErr: unknown;
+    const request = { table: "todos", mutationId: crypto.randomUUID(), attemptCount: 1 };
+    const inspection = client.inspectQuarantinedMutationRetry(request).catch((error: unknown) => error);
+    const retry = client.retryQuarantinedMutation(request).catch((error: unknown) => error);
     const mut = client.flush().catch((error: unknown) => {
       mutErr = error;
     });
@@ -415,9 +416,25 @@ describe("a relocation notice settles in-flight ops by outcome (invariant 5)", (
       txErr = error;
     });
     await settle(1);
+    expect(sw.received.map(({ payload }) => payload)).toContainEqual({
+      op: "inspectQuarantinedMutationRetry",
+      args: [request],
+    });
+    expect(sw.received.map(({ payload }) => payload)).toContainEqual({
+      op: "retryQuarantinedMutation",
+      args: [request],
+    });
 
     sw.sendControl({ type: "engine-retiring", identity: ID0 });
     await Promise.all([mut, read, exec, tx]);
+
+    const inspectionError = await inspection;
+    expect(inspectionError).toBeInstanceOf(EngineRelocatedError);
+    expect(inspectionError).toMatchObject({ outcome: "not-dispatched" });
+
+    const retryError = await retry;
+    expect(retryError).toBeInstanceOf(EngineRelocatedError);
+    expect(retryError).toMatchObject({ outcome: "unknown" });
 
     expect(mutErr).toBeInstanceOf(EngineRelocatedError);
     expect((mutErr as EngineRelocatedError).outcome).toBe("unknown");

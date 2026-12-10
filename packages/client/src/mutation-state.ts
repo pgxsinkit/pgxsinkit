@@ -43,6 +43,9 @@ export type MutationStatus = "pending" | "sending" | "acked" | "failed" | "quara
  *   quarantine of a recovered `failed` row, ADR-0035 decision 6 — the edge already existed).
  * - `failed      -> rejected`     explicit retry repairs a persisted definitive pessimistic refusal
  *   recorded as retryable by an older client. The unit rolls back locally without another request.
+ * The app-controlled supervised retry leaves its authorized create quarantined during the request.
+ * A definitive acknowledgement or conflict can settle that exact row directly. Ordinary convergence
+ * still treats quarantine as terminal and never claims a quarantined row.
  */
 export const MUTATION_TRANSITIONS = {
   // `pending -> quarantined` exists ONLY for the restore-boot quarantine (ADR-0035 decision 6); the normal

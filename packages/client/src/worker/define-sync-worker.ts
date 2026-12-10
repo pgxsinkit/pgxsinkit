@@ -40,6 +40,8 @@ import {
   type DiagnosticExportOptions,
   type MutationBatchItem,
   type PgwasmClient,
+  type QuarantinedMutationRetryPolicy,
+  type QuarantinedMutationRetryRequest,
   type RawQueryOptions,
   type RawStatement,
   type StoreExportOptions,
@@ -174,6 +176,8 @@ export interface DefineSyncWorkerOptions<TRegistry extends SyncTableRegistry> {
    * attached tab.
    */
   events?: EventLaneOptions;
+  /** Authorize scoped quarantine retries for the worker's persisted candidate and optionally provide a preview. */
+  allowQuarantinedMutationRetry?: QuarantinedMutationRetryPolicy<SyncTableName<TRegistry>>;
   /**
    * How close to expiry (ms) a cached token may be before a read/write that needs it triggers a pull
    * broadcast (ADR-0032 decision 3). Default 30s — comfortably ahead of a long-poll cycle.
@@ -823,6 +827,9 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
       ...(options.requestHeaders ? { requestHeaders: options.requestHeaders } : {}),
       ...(options.writeRequestHeaders ? { writeRequestHeaders: options.writeRequestHeaders } : {}),
       ...(options.maxMutationAttempts != null ? { maxMutationAttempts: options.maxMutationAttempts } : {}),
+      ...(options.allowQuarantinedMutationRetry
+        ? { allowQuarantinedMutationRetry: options.allowQuarantinedMutationRetry }
+        : {}),
       // The Event lane (ADR-0053): endpoint + flush policy are worker-entry config, exactly like the write
       // path's. The Outbox is engine-wide, so one policy governs every attached tab's appends.
       ...(options.batchEventUrl ? { batchEventUrl: options.batchEventUrl } : {}),
@@ -938,6 +945,10 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
         return active.reconcile(args[0] as TableKey | undefined);
       case "retryFailed":
         return active.retryFailed(args[0] as TableKey | undefined);
+      case "inspectQuarantinedMutationRetry":
+        return active.inspectQuarantinedMutationRetry(args[0] as QuarantinedMutationRetryRequest<TableKey>);
+      case "retryQuarantinedMutation":
+        return active.retryQuarantinedMutation(args[0] as QuarantinedMutationRetryRequest<TableKey>);
       case "recoverSending":
         return active.recoverSending(args[0] as TableKey | undefined);
       case "discardConflict":
