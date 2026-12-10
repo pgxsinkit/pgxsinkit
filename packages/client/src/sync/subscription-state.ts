@@ -145,6 +145,17 @@ export async function deleteSubscriptionState({ pg, metadataSchema, subscription
   await db.delete(session.subscriptionsMetadata).where(eq(session.subscriptionsMetadata.key, subscriptionKey));
 }
 
+/** Clear the persisted cursor and tag state together with a registry cache rebuild. */
+export async function clearSubscriptionMetadata(pg: Transaction, metadataSchema: string): Promise<void> {
+  const db = drizzleOverPg(pg);
+  const { subscriptionsMetadata, shapeRowTags } = getMetadataTables(metadataSchema);
+  const session = getSessionMetadataTables();
+  await db.delete(subscriptionsMetadata);
+  await db.delete(shapeRowTags);
+  await db.delete(session.subscriptionsMetadata);
+  await db.delete(session.shapeRowTags);
+}
+
 export interface MigrateSubscriptionMetadataTablesOptions {
   pg: Pgwasm | Transaction;
   metadataSchema: string;

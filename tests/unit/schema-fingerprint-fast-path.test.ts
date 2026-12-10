@@ -2,11 +2,17 @@ import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 
-import { bigint, boolean, uuid, varchar } from "drizzle-orm/pg-core";
+import { bigint, boolean, pgEnum, uuid, varchar } from "drizzle-orm/pg-core";
 
 import { defineSyncRegistry, defineSyncTable, type SyncTableRegistry } from "@pgxsinkit/contracts";
 
-import { createSyncClient, type LocalStoreVersionEvent, type SyncClient } from "../../packages/client/src/index";
+import {
+  createSyncClient,
+  type CreateSyncClientOptions,
+  LocalStoreUpgradeRequiredError,
+  type LocalStoreVersionEvent,
+  type SyncClient,
+} from "../../packages/client/src/index";
 import { computeLocalSchemaFingerprint } from "../../packages/client/src/schema";
 
 // The DURABLE-schema fingerprint fast path. These tests boot a REAL
@@ -17,12 +23,34 @@ import { computeLocalSchemaFingerprint } from "../../packages/client/src/schema"
 
 const FP_KEY = "local_schema_fingerprint";
 
+const originalStatus = pgEnum("todo_status", ["scheduled", "started"]);
+const revisedStatus = pgEnum("todo_status", ["scheduled", "confirmed", "started"]);
+
 const todos = defineSyncTable({
   tableName: "todos",
   makeColumns: () => ({
     id: uuid("id").primaryKey(),
     title: varchar("title", { length: 200 }).notNull(),
     done: boolean("done").notNull(),
+    status: originalStatus("status"),
+    updatedAtUs: bigint("updated_at_us", { mode: "bigint" }).notNull(),
+  }),
+  mode: "readwrite",
+  conflictPolicy: "last-write-wins",
+  governance: {
+    managedFields: [{ column: "updatedAtUs", applyOn: ["create", "update"], strategy: "nowMicroseconds" }],
+  },
+});
+
+const revisedTodos = defineSyncTable({
+  tableName: "todos",
+  makeColumns: () => ({
+    id: uuid("id").primaryKey(),
+    title: varchar("title", { length: 200 }).notNull(),
+    done: boolean("done").notNull(),
+    status: revisedStatus("status"),
+    suppressAutomaticStart: boolean("suppress_automatic_start").notNull().default(false),
+    correctedStartAtUs: bigint("corrected_start_at_us", { mode: "bigint" }),
     updatedAtUs: bigint("updated_at_us", { mode: "bigint" }).notNull(),
   }),
   mode: "readwrite",
@@ -64,6 +92,7 @@ const exam = defineSyncTable({
 });
 
 const todosRegistry = defineSyncRegistry({ todos });
+const revisedRegistry = defineSyncRegistry({ todos: revisedTodos });
 const widerRegistry = defineSyncRegistry({ todos, notes });
 const ephemeralRegistry = defineSyncRegistry({ todos, exam });
 
@@ -94,28 +123,32 @@ async function freshStorePath(label: string): Promise<string> {
   return path.join(dir, "store");
 }
 
-interface BootHooks {
-  prepareLocalDbBeforeSchema?: () => Promise<void>;
-  prepareLocalDbAfterSchema?: () => Promise<void>;
-  onSchemaChange?: (event: LocalStoreVersionEvent) => void;
-}
+type BootHooks = Pick<
+  CreateSyncClientOptions<SyncTableRegistry>,
+  | "prepareLocalDbBeforeSchema"
+  | "prepareLocalDbAfterSchema"
+  | "onSchemaChange"
+  | "backupOnSchemaUpgradeRequired"
+  | "events"
+>;
 
 async function bootFsClient(
   registry: SyncTableRegistry,
   storePath: string,
   hooks: BootHooks = {},
+  syncEnabled = false,
 ): Promise<LooseClient> {
   const client = (await createSyncClient({
     registry,
     controlPlaneUrl: DEAD_CONTROL_PLANE,
     streamBaseUrl: DEAD_STREAM_BASE,
     batchWriteUrl: DEAD_WRITE,
-    syncEnabled: false,
+    syncEnabled,
     storePath,
     ...hooks,
   })) as LooseClient;
   openClients.push(client);
-  await client.ready;
+  if (!syncEnabled) await client.ready;
   return client;
 }
 
@@ -263,5 +296,166 @@ describe("durable-schema fingerprint fast path (slice 3)", () => {
     expect(event).not.toBeNull();
     expect(event!.status).toBe("rebuilt");
     expect(await readFingerprint(bootB)).toBe(computeLocalSchemaFingerprint(widerRegistry));
+  });
+
+  it("preserves queued and acknowledged Events while rebuilding columns and extending an existing enum", async () => {
+    const storePath = await freshStorePath("outbox");
+    const events = { ackedRetentionMs: 86_400_000 };
+    const ackedAtUs = String(BigInt(Date.now()) * 1_000n);
+    const oldClient = await bootFsClient(todosRegistry, storePath, { events });
+    await oldClient.rawExec(`
+      INSERT INTO pgxsinkit_outbox (event_id, stream, occurred_at_us, payload, enqueued_at_us, acked_at_us)
+      VALUES ('${ID_A}', 'event', 1, '{}', 1, NULL), ('${ID_B}', 'event', 2, '{}', 2, ${ackedAtUs});
+    `);
+    await stopClient(oldClient);
+
+    const upgraded = await bootFsClient(revisedRegistry, storePath, { events });
+    const query = await upgraded.rawQuery("SELECT seq::int, acked_at_us::text FROM pgxsinkit_outbox ORDER BY seq");
+    expect(query.rows).toEqual([
+      { seq: 1, acked_at_us: null },
+      { seq: 2, acked_at_us: ackedAtUs },
+    ]);
+    expect((await upgraded.rawQuery("SELECT nextval('pgxsinkit_outbox_seq')::int AS seq")).rows).toEqual([{ seq: 3 }]);
+    await upgraded.rawExec(
+      `INSERT INTO todos (id, title, done, status, suppress_automatic_start, updated_at_us)
+       VALUES ('${ID_A}', 'from server', false, 'confirmed', false, 20)`,
+    );
+    expect((await upgraded.rawQuery("SELECT status, corrected_start_at_us FROM todos_read_model")).rows).toEqual([
+      { status: "confirmed", corrected_start_at_us: null },
+    ]);
+    expect(upgraded.status.cacheHydrating).toBe(true);
+    await stopClient(upgraded);
+
+    const reopened = await bootFsClient(revisedRegistry, storePath, { events });
+    expect(reopened.status.cacheHydrating).toBe(true);
+  });
+
+  it("delivers a never-attempted old-shape edit once, then rebuilds without losing its acknowledged overlay", async () => {
+    const storePath = await freshStorePath("drain");
+    const oldClient = await bootFsClient(todosRegistry, storePath);
+    await oldClient.rawExec(
+      `INSERT INTO todos (id, title, done, updated_at_us) VALUES ('${ID_A}', 'original', false, 1);`,
+    );
+    await oldClient.mutate.update("todos", { id: ID_A }, { title: "edited offline" });
+    const initial = await oldClient.rawQuery("SELECT mutation_id FROM todos_mutations");
+    await stopClient(oldClient);
+
+    const sent: unknown[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url, options) => {
+      if (String(url) !== DEAD_WRITE) return new Response("forbidden", { status: 403 });
+      const request = JSON.parse(String(options?.body)) as { mutations: { mutationId: string }[] };
+      sent.push(...request.mutations);
+      return Response.json({
+        acks: request.mutations.map(({ mutationId }) => ({ mutationId, status: "acked", serverUpdatedAtUs: "2" })),
+      });
+    }) as typeof globalThis.fetch;
+    try {
+      const upgraded = await bootFsClient(revisedRegistry, storePath, {}, true);
+      expect(sent).toEqual([
+        expect.objectContaining({
+          mutationId: (initial.rows[0] as { mutation_id: string }).mutation_id,
+          payload: { title: "edited offline" },
+        }),
+      ]);
+      expect((await upgraded.rawQuery("SELECT status FROM todos_mutations")).rows).toEqual([{ status: "acked" }]);
+      expect((await upgraded.rawQuery("SELECT title, suppress_automatic_start FROM todos_read_model")).rows).toEqual([
+        { title: "edited offline", suppress_automatic_start: false },
+      ]);
+      await stopClient(upgraded);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("preserves the offline store including removed-table conflicts and exports its full backup on request", async () => {
+    const storePath = await freshStorePath("recover");
+    const oldClient = await bootFsClient(widerRegistry, storePath);
+    await oldClient.mutate.create("todos", { id: ID_A, title: "pending edit", done: false });
+    await oldClient.mutate.create("notes", { id: ID_B, body: "removed-table edit" });
+    await oldClient.rawExec("UPDATE notes_mutations SET status = 'conflicted'");
+    await stopClient(oldClient);
+
+    const error = await bootFsClient(revisedRegistry, storePath, { backupOnSchemaUpgradeRequired: true }).catch(
+      (cause: unknown) => cause,
+    );
+    expect(error).toBeInstanceOf(LocalStoreUpgradeRequiredError);
+    const { detail } = error as LocalStoreUpgradeRequiredError;
+    expect(detail).toMatchObject({ reason: "incompatible", owedMutations: 2 });
+    expect(detail.backup?.size).toBeGreaterThan(0);
+    const restored = await bootFsClient(widerRegistry, storePath);
+    expect(await readFingerprint(restored)).toBe(computeLocalSchemaFingerprint(widerRegistry));
+    expect((await restored.rawQuery("SELECT status FROM notes_mutations")).rows).toEqual([{ status: "conflicted" }]);
+    expect((await restored.rawQuery("SELECT title FROM todos_read_model")).rows).toEqual([{ title: "pending edit" }]);
+  });
+
+  it("does not replay a previously attempted edit during upgrade", async () => {
+    const storePath = await freshStorePath("uncertain");
+    const oldClient = await bootFsClient(todosRegistry, storePath);
+    await oldClient.mutate.create("todos", { id: ID_A, title: "uncertain receipt", done: false });
+    await oldClient.rawExec("UPDATE todos_mutations SET status = 'failed', attempt_count = 1, sent_at_us = 5");
+    await stopClient(oldClient);
+
+    const originalFetch = globalThis.fetch;
+    const sent: string[] = [];
+    globalThis.fetch = ((url) => {
+      sent.push(String(url));
+      return Promise.resolve(new Response(null, { status: 500 }));
+    }) as typeof globalThis.fetch;
+    try {
+      const error = await bootFsClient(revisedRegistry, storePath, {}, true).catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(LocalStoreUpgradeRequiredError);
+      expect((error as LocalStoreUpgradeRequiredError).detail).toMatchObject({
+        reason: "unresolved",
+        owedMutations: 1,
+      });
+      expect(sent).toEqual([]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("retires tracked cache relations of removed entries and retains the journal and application tables", async () => {
+    const storePath = await freshStorePath("retired");
+    const oldClient = await bootFsClient(widerRegistry, storePath);
+    await oldClient.rawExec("CREATE TABLE app_notes (number integer); INSERT INTO app_notes VALUES (7);");
+    await stopClient(oldClient);
+
+    const upgraded = await bootFsClient(revisedRegistry, storePath);
+    expect((await upgraded.rawQuery("SELECT to_regclass('notes') AS retired")).rows).toEqual([{ retired: null }]);
+    expect((await upgraded.rawQuery("SELECT count(*)::int AS count FROM notes_mutations")).rows).toEqual([
+      { count: 0 },
+    ]);
+    expect((await upgraded.rawQuery("SELECT number FROM app_notes")).rows).toEqual([{ number: 7 }]);
+  });
+
+  it("rolls back physical DDL and stamps together when interrupted during a rebuild", async () => {
+    const storePath = await freshStorePath("rollback");
+    const oldClient = await bootFsClient(todosRegistry, storePath);
+    await oldClient.rawExec("CREATE TABLE app_data (number integer); INSERT INTO app_data VALUES (7);");
+    await stopClient(oldClient);
+
+    const error = await bootFsClient(revisedRegistry, storePath, {
+      prepareLocalDbBeforeSchema: async (db) => {
+        const transaction = db.transaction.bind(db);
+        db.transaction = (callback) =>
+          transaction(async (tx) => {
+            await callback(tx);
+            throw new Error("simulated interruption before commit");
+          });
+      },
+    }).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(LocalStoreUpgradeRequiredError);
+    expect((error as LocalStoreUpgradeRequiredError).detail.reason).toBe("schema");
+
+    const reopened = await bootFsClient(todosRegistry, storePath);
+    expect(await readFingerprint(reopened)).toBe(computeLocalSchemaFingerprint(todosRegistry));
+    expect((await reopened.rawQuery("SELECT number FROM app_data")).rows).toEqual([{ number: 7 }]);
+    expect((await reopened.rawQuery("SELECT enum_range(NULL::todo_status)::text AS values")).rows).toEqual([
+      { values: "{scheduled,started}" },
+    ]);
+    await stopClient(reopened);
+    const upgraded = await bootFsClient(revisedRegistry, storePath);
+    expect(await readFingerprint(upgraded)).toBe(computeLocalSchemaFingerprint(revisedRegistry));
   });
 });

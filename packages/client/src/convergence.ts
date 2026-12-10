@@ -148,32 +148,40 @@ interface BrowserEnv {
   window?: EventTargetLike;
   document?: EventTargetLike & { visibilityState?: string };
   navigator?: { onLine?: boolean };
+  addEventListener?: EventTargetLike["addEventListener"];
+  removeEventListener?: EventTargetLike["removeEventListener"];
+}
+
+/** Read the current browser signal in whichever realm owns the write. */
+export function isBrowserOffline(): boolean {
+  return (globalThis as unknown as BrowserEnv).navigator?.onLine === false;
 }
 
 /**
  * Browser convergence trigger: fires on `online`, `visibilitychange`, and a fallback interval,
- * and converges only while online and not backgrounded. The adapter most apps use.
+ * and converges only while online and not backgrounded. Workers have no visibility state.
  */
 export function createBrowserConvergenceTrigger(options: { intervalMs?: number } = {}): ConvergenceTrigger {
   const intervalMs = options.intervalMs ?? 1500;
   const env = globalThis as unknown as BrowserEnv;
+  const onlineEvents = env.window ?? env;
 
   return {
     subscribe: (onSignal) => {
       const handler = () => {
         onSignal();
       };
-      env.window?.addEventListener("online", handler);
+      onlineEvents.addEventListener?.("online", handler);
       env.document?.addEventListener("visibilitychange", handler);
       const timer = setInterval(handler, intervalMs);
 
       return () => {
-        env.window?.removeEventListener("online", handler);
+        onlineEvents.removeEventListener?.("online", handler);
         env.document?.removeEventListener("visibilitychange", handler);
         clearInterval(timer);
       };
     },
-    shouldConverge: () => env.navigator?.onLine !== false && env.document?.visibilityState !== "hidden",
+    shouldConverge: () => !isBrowserOffline() && env.document?.visibilityState !== "hidden",
   };
 }
 

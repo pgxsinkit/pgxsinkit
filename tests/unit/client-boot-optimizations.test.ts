@@ -99,6 +99,7 @@ describe("createSyncClient boot options (build + writeRequestHeaders)", () => {
       writeLazyGroupActivation: async () => undefined,
       clearLazyGroupActivation: async () => undefined,
       readStoredLocalSchemaFingerprint: async () => storedSchemaFingerprint,
+      readCacheHydrating: async () => false,
       writeStoredLocalSchemaFingerprint: async () => undefined,
     }));
     await mock.module("../../packages/client/src/mutation", () => ({

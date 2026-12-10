@@ -17,6 +17,28 @@ keep and whether the store is running.
 | Delete this store entirely, from a client attached to it | running         | `client.destroy()`            |
 | Delete a store nobody is attached to, by path            | **not** running | `destroyStoreArtifacts(path)` |
 
+### Opening a store after a registry change
+
+On a warm boot the engine checks the store's fingerprints before installing the new read
+views. A compatible pending optimistic edit can drain online under its original mutation ID.
+The engine rebuilds the derived cache and clears its stream positions together. The mutation
+journal and Event Outbox survive. A cache that is still hydrating can be empty even when the
+server holds records. Use the runtime's `cacheHydrating` flag and the client's readiness
+signal before treating an empty result as authoritative.
+
+An upgrade that cannot safely proceed raises `LocalStoreUpgradeRequiredError`. Inspect
+`error.detail.reason` and `owedMutations`. For an offline refusal, keep the store and retry
+the same path after reconnection. For a conflict, uncertain delivery or incompatible edit,
+preserve the previous store for review. To offer a backup, retry an open of the same store
+with `backupOnSchemaUpgradeRequired: true` after the user requests it. If the upgrade is
+still blocked, the refusal carries the full local database in `error.detail.backup`. Treat
+that file as private account data.
+
+When another tab owns the store, close the tab that is using the older application version,
+then retry the open. Two application versions can load different SharedWorker scripts even
+with the same worker name. The elected worker and the underlying storage locks determine
+which engine can open the database.
+
 ### `client.dropReadCache()` — resync in place
 
 Clears the synced read cache and re-fills it from the server; the store, its schema, the optimistic

@@ -21,6 +21,8 @@ export interface SyncRuntimeStatus {
   lastReadAt?: number | null;
   /** Unix epoch milliseconds when the current read-cache generation started waiting for server contact. */
   readStartedAt?: number;
+  /** A local cache rebuild committed and still needs its first confirmed read-side hydration. */
+  cacheHydrating?: boolean;
   /** Proven cause of a degraded runtime. Absent when the cause has not been classified. */
   failureKind?: "transport" | "local-database";
   /**

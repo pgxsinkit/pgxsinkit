@@ -44,7 +44,12 @@ import type { CreateOpfsPgwasmOptions, OpfsPgwasm } from "@pgxsinkit/pgwasm/opfs
 
 import { type BootReport, type BootReportBuilder, createBootReportBuilder } from "./boot-report";
 import { type CircuitsGroupSyncResult, startCircuitsSync } from "./circuits/group-sync";
-import { type ConvergenceDriver, type ConvergenceTrigger, createConvergenceDriver } from "./convergence";
+import {
+  type ConvergenceDriver,
+  type ConvergenceTrigger,
+  createConvergenceDriver,
+  isBrowserOffline,
+} from "./convergence";
 import { syncDebug, timeAsync } from "./debug";
 import { describeErrorChain, isLocalDatabaseError } from "./error-chain";
 import {
@@ -73,8 +78,11 @@ import {
   clearLazyGroupActivation,
   type LocalStoreVersionEvent,
   readActivatedLazyGroups,
+  readCacheHydrating,
   readStoredLocalSchemaFingerprint,
   reconcileLocalStoreVersion,
+  upgradeDurableLocalStore,
+  writeCacheHydrating,
   writeLazyGroupActivation,
   writeStoredLocalSchemaFingerprint,
 } from "./local-store";
@@ -129,7 +137,11 @@ import {
   storeTargetExists,
 } from "./store-path";
 import { DEFAULT_METADATA_SCHEMA } from "./sync/metadata-tables";
-import { deleteSubscriptionState, migrateSubscriptionMetadataTables } from "./sync/subscription-state";
+import {
+  clearSubscriptionMetadata,
+  deleteSubscriptionState,
+  migrateSubscriptionMetadataTables,
+} from "./sync/subscription-state";
 import { LiveRowsMaterializer } from "./worker/live-diff";
 import {
   createLiveQueryManager,
@@ -139,6 +151,7 @@ import {
 } from "./worker/live-query-manager";
 
 export { generateLocalSchemaSql };
+export { LocalStoreUpgradeRequiredError, type LocalStoreUpgradeRequiredDetail } from "./local-store";
 export { wrapLiveQueryForMaterialization } from "./live-rows-sql";
 export type { BootReport } from "./boot-report";
 export {
@@ -277,6 +290,7 @@ export {
   attachSyncClient,
   type AttachSyncClientOptions,
   provisionSyncWorker,
+  WorkerConnectionTimeoutError,
 } from "./worker/attach-sync-client";
 export { defineSyncWorker, type DefineSyncWorkerOptions, type SyncWorkerHost } from "./worker/define-sync-worker";
 export {
@@ -1261,6 +1275,12 @@ export interface CreateSyncClientOptions<TRegistry extends SyncTableRegistry> {
    * rebuilt at the new shape; `deferred` means local mutations are still owed and must drain first.
    */
   onSchemaChange?: (event: LocalStoreVersionEvent) => void | Promise<void>;
+  /**
+   * Ask a blocked upgrade to return a full local store backup in
+   * {@link LocalStoreUpgradeRequiredError.detail}. Intended for an explicit recovery action on the
+   * same store. This retry does not attempt to deliver blocked mutations.
+   */
+  backupOnSchemaUpgradeRequired?: boolean;
   /**
    * Opt-in convergence driver (ADR-0005). Supply a {@link ConvergenceTrigger} (e.g.
    * `createBrowserConvergenceTrigger()`) and the client drives `flush`/`reconcile`/`retryFailed`
@@ -2609,6 +2629,20 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
           delete status.lastError;
           degradedReason = null;
         }
+        if (status.cacheHydrating) {
+          // Shape commits precede this callback. If the process exits before the following write
+          // settles, the next boot conservatively asks the reader to confirm hydration again.
+          void writeCacheHydrating(pgwasm, options.registry, false).then(
+            () => {
+              if (inactive()) return;
+              status.cacheHydrating = false;
+              emitStatus();
+            },
+            (error: unknown) => {
+              syncDebug("could not confirm rebuilt cache hydration", { error });
+            },
+          );
+        }
         emitStatus();
         syncDebug("boot client ready");
         finalizeBootReport();
@@ -2707,66 +2741,113 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     });
   };
 
-  if (!options.pgwasmInstance) {
-    if (options.prepareLocalDbBeforeSchema) {
-      const prepareBeforeSchema = options.prepareLocalDbBeforeSchema;
-      await bootReportBuilder.phase("prepare", "boot prepare(before-schema)", () => prepareBeforeSchema(pgwasm));
-    }
-
-    // Durable-schema fingerprint fast path. The whole block stays inside the
-    // `schemaExec` phase so `schemaExecMs` remains comparable across the fast (skip) and full (replay) paths.
-    await bootReportBuilder.phase("schemaExec", "boot local schema", async () => {
-      // (2) The minimal bootstrap first — one small crossing so the `local_schema_fingerprint` read/write
-      // below has its `pgxsinkit_local_meta` table before the durable replay is decided.
-      await pgwasm.exec(buildLocalMetaBootstrapSql(options.registry));
-
-      // (3) Generate the durable SQL (JS-only) and hash it; compare with the stored fingerprint.
-      const currentFingerprint = computeLocalSchemaFingerprint(options.registry);
-      const storedFingerprint = await readStoredLocalSchemaFingerprint(pgwasm, options.registry);
-
-      if (storedFingerprint === currentFingerprint) {
-        // (4a) Match → SKIP the durable replay entirely; the persisted durable schema is already current.
-        // Named on the rail: whether a warm boot took the fast path is the first thing a latency reading needs,
-        // and the BootReport only surfaces it after finalize (too late to read against the phase timings).
-        syncDebug("boot local schema fingerprint match — durable exec skipped");
-        bootReportBuilder.setSchemaFastPath({ skipped: true, fingerprintMatch: true });
-      } else {
-        // (4b) Absent/mismatch → replay the durable schema, then stamp the fingerprint after success.
-        // `hadStored` separates the two very different causes: no stored fingerprint at all (a fresh/rebuilt
-        // store — a replay is expected) versus a stored one that DISAGREES (a registry shape change, or an
-        // unexpected fingerprint drift worth investigating).
-        syncDebug("boot local schema fingerprint mismatch — replaying durable schema", {
-          hadStored: storedFingerprint != null,
-        });
-        await pgwasm.exec(generateDurableLocalSchemaSql(options.registry));
-        // pgwasm discovers array OIDs before the registry DDL creates its enum types. Refresh after
-        // replay so enum-array reads are JS arrays on this boot, rather than Postgres array text.
-        await pgwasm.refreshArrayTypes();
-        await writeStoredLocalSchemaFingerprint(pgwasm, options.registry, currentFingerprint);
-        bootReportBuilder.setSchemaFastPath({ skipped: false, fingerprintMatch: false });
-      }
-
-      // (5) ALWAYS apply the ephemeral schema (TEMP relations die with the old engine), skipping the
-      // crossing when the registry declares no ephemeral entry (the generator returns "").
-      const ephemeralSql = generateEphemeralLocalSchemaSql(options.registry);
-      if (ephemeralSql.length > 0) {
-        await pgwasm.exec(ephemeralSql);
-      }
-    });
-
-    if (options.prepareLocalDbAfterSchema) {
-      const prepareLocalDbAfterSchema = options.prepareLocalDbAfterSchema;
-      await bootReportBuilder.phase("prepare", "boot prepare(local-db)", () => prepareLocalDbAfterSchema(pgwasm));
-    }
-  }
-
-  // The write path's headers are the shared base plus the write-only overrides (region/DB-affinity):
-  // `{...requestHeaders, ...writeRequestHeaders}`. The read/shape path keeps `requestHeaders` alone
-  // (below), so `writeRequestHeaders` never reach reads — the two ingress points pin independently.
   const writePathHeaders =
     options.requestHeaders || options.writeRequestHeaders
       ? { ...(options.requestHeaders ?? {}), ...(options.writeRequestHeaders ?? {}) }
       : undefined;
+  const resetReadMetadata = async (tx: Transaction): Promise<void> => {
+    await migrateSubscriptionMetadataTables({ pg: tx, metadataSchema: DEFAULT_METADATA_SCHEMA });
+    await clearSubscriptionMetadata(tx, DEFAULT_METADATA_SCHEMA);
+  };
+  let versionEvent: LocalStoreVersionEvent | null = null;
+
+  if (!options.pgwasmInstance) {
+    try {
+      if (options.prepareLocalDbBeforeSchema) {
+        const prepareBeforeSchema = options.prepareLocalDbBeforeSchema;
+        await bootReportBuilder.phase("prepare", "boot prepare(before-schema)", () => prepareBeforeSchema(pgwasm));
+      }
+
+      // Durable-schema fingerprint fast path. The whole block stays inside the
+      // `schemaExec` phase so `schemaExecMs` remains comparable across the fast (skip) and full (replay) paths.
+      await bootReportBuilder.phase("schemaExec", "boot local schema", async () => {
+        // (2) The minimal bootstrap first — one small crossing so the `local_schema_fingerprint` read/write
+        // below has its `pgxsinkit_local_meta` table before the durable replay is decided.
+        await pgwasm.exec(buildLocalMetaBootstrapSql(options.registry));
+
+        // (3) Generate the durable SQL (JS-only) and hash it; compare with the stored fingerprint.
+        const currentFingerprint = computeLocalSchemaFingerprint(options.registry);
+        const storedFingerprint = await readStoredLocalSchemaFingerprint(pgwasm, options.registry);
+
+        if (storedFingerprint === currentFingerprint) {
+          // (4a) Match → SKIP the durable replay entirely; the persisted durable schema is already current.
+          // Named on the rail: whether a warm boot took the fast path is the first thing a latency reading needs,
+          // and the BootReport only surfaces it after finalize (too late to read against the phase timings).
+          syncDebug("boot local schema fingerprint match — durable exec skipped");
+          bootReportBuilder.setSchemaFastPath({ skipped: true, fingerprintMatch: true });
+          if (await readCacheHydrating(pgwasm, options.registry)) status.cacheHydrating = true;
+        } else if (storedFingerprint !== null) {
+          versionEvent = await bootReportBuilder.phase("storeVersionReconcile", "boot store-version reconcile", () =>
+            upgradeDurableLocalStore({
+              db: pgwasm,
+              registry: options.registry,
+              nextFingerprint: fingerprintRegistry(options.registry),
+              nextSchemaFingerprint: currentFingerprint,
+              previousSchemaFingerprint: storedFingerprint,
+              online: syncEnabled && !isBrowserOffline(),
+              backupRequested: options.backupOnSchemaUpgradeRequired === true,
+              drain: async (registry) => {
+                // A boot-time drain uses the normal journal claim, wire envelope and acknowledgement
+                // path. The store owner still has exclusive access, and no read stream has started.
+                const drainRuntime = createMutationRuntime({
+                  db: pgwasm,
+                  registry,
+                  batchWriteUrl: options.batchWriteUrl,
+                  onlyUnattempted: true,
+                  ...(options.getAuthToken ? { getAuthToken: options.getAuthToken } : {}),
+                  ...(writePathHeaders ? { requestHeaders: writePathHeaders } : {}),
+                });
+                const deadline = setTimeout(() => drainRuntime.abortInFlight(), 10_000);
+                try {
+                  await drainRuntime.flush();
+                } finally {
+                  clearTimeout(deadline);
+                  drainRuntime.abortInFlight();
+                }
+              },
+              resetReadMetadata,
+              ...(options.onSchemaChange ? { onSchemaChange: options.onSchemaChange } : {}),
+            }),
+          );
+          status.cacheHydrating = true;
+          await pgwasm.refreshArrayTypes();
+          bootReportBuilder.setSchemaFastPath({ skipped: false, fingerprintMatch: false });
+          // The upgrade transaction already built the session relations as well.
+          return;
+        } else {
+          // (4b) Absent/mismatch → replay the durable schema, then stamp the fingerprint after success.
+          // `hadStored` separates the two very different causes: no stored fingerprint at all (a fresh/rebuilt
+          // store — a replay is expected) versus a stored one that DISAGREES (a registry shape change, or an
+          // unexpected fingerprint drift worth investigating).
+          syncDebug("boot local schema fingerprint mismatch — replaying durable schema", {
+            hadStored: storedFingerprint != null,
+          });
+          await pgwasm.exec(generateDurableLocalSchemaSql(options.registry));
+          // pgwasm discovers array OIDs before the registry DDL creates its enum types. Refresh after
+          // replay so enum-array reads are JS arrays on this boot, rather than Postgres array text.
+          await pgwasm.refreshArrayTypes();
+          await writeStoredLocalSchemaFingerprint(pgwasm, options.registry, currentFingerprint);
+          bootReportBuilder.setSchemaFastPath({ skipped: false, fingerprintMatch: false });
+        }
+
+        // (5) ALWAYS apply the ephemeral schema (TEMP relations die with the old engine), skipping the
+        // crossing when the registry declares no ephemeral entry (the generator returns "").
+        const ephemeralSql = generateEphemeralLocalSchemaSql(options.registry);
+        if (ephemeralSql.length > 0) {
+          await pgwasm.exec(ephemeralSql);
+        }
+      });
+
+      if (options.prepareLocalDbAfterSchema) {
+        const prepareLocalDbAfterSchema = options.prepareLocalDbAfterSchema;
+        await bootReportBuilder.phase("prepare", "boot prepare(local-db)", () => prepareLocalDbAfterSchema(pgwasm));
+      }
+      if (versionEvent) await options.onSchemaChange?.(versionEvent);
+    } catch (error) {
+      await pgwasm.close().catch(() => undefined);
+      throw error;
+    }
+  }
 
   // ADR-0039: an ordinary optimistic write activates its target's lazy consistency group (a write is a
   // reference, and a reference activates — the read path already does this). The runtime reports the
@@ -2825,8 +2906,6 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
   // a tail failure — see the tail's rejection handler).
   let pendingActivations: Set<string> | null = new Set();
 
-  let versionEvent: LocalStoreVersionEvent | null = null;
-
   // Boot recovery (ADR-0005) driven by the durable recovery marker (slice 2), PLUS the restore quarantine
   // (ADR-0035 decision 6, gated on `restoreBoot` inside `runBootRecovery`). Hoisted so the restore path runs
   // it BEFORE read exposure (the ADR-0041 invariant) and the normal path defers it to the background write
@@ -2840,15 +2919,17 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
   };
 
   const runReconcileStage = async (): Promise<void> => {
-    if (options.pgwasmInstance) return;
+    if (options.pgwasmInstance || versionEvent?.status === "rebuilt") return;
     versionEvent = await bootReportBuilder.phase("storeVersionReconcile", "boot store-version reconcile", () =>
       reconcileLocalStoreVersion({
         db: pgwasm,
         registry: options.registry,
         runtime: mutationRuntime,
+        resetReadMetadata,
         ...(options.onSchemaChange ? { onSchemaChange: options.onSchemaChange } : {}),
       }),
     );
+    if (versionEvent?.status === "rebuilt") status.cacheHydrating = true;
   };
 
   if (restoreBoot) {
@@ -2995,11 +3076,7 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
       {
         // Apply any explicit subscription resets, promote durable lazy groups, then start — catch-up
         // strictly after the local phases (ADR-0032 S4's overlap has no native form; backlog 0012).
-        const resetKeys =
-          versionEvent?.status === "rebuilt"
-            ? [...(options.resetSubscriptionKeys ?? []), ...allGroupSubscriptionKeys(options.registry)]
-            : options.resetSubscriptionKeys;
-        await resetSubscriptionsIfRequested(pgwasm, resetKeys);
+        await resetSubscriptionsIfRequested(pgwasm, options.resetSubscriptionKeys);
         // Re-check after the awaited reset: a stop during it must still abort BEFORE the network shape streams
         // start (BLOCKER 2 — cannot start sync after stop).
         if (disposed) return;

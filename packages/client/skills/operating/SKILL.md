@@ -250,15 +250,12 @@ subscriber + row counts, timings, retention state — safe to log. The manager a
 
 ## Store naming, backups, and restore (ADR-0035/0036)
 
-**Stores are named by a plain `storePath`, never a storage URL.** The backend is derived, not named — a
-capability-proven browser engine home uses OPFS-repacked; fixed worker mode, a denied engine home and the
-main-thread fallback use IndexedDB; bun/Node uses the filesystem. Anything containing `://` throws
-`InvalidStorePathError` — drop the scheme, don't re-add it. Memory-backed stores are deliberately unreachable
-from the production API (durability semantics assume a persisted store): tests spread
-`memoryStoreForTests("name")` from `@pgxsinkit/client/testing`, and a caller-owned
-`pgwasmInstance`/`precreatedPgwasm` that is provably non-persistent (memory, or a filesystem declaring `persistent: false`) is
-refused with `NonPersistentStoreError` unless `testStoreAcknowledgment()` is spread alongside. For browser
-store GC, get the IndexedDB name from `storeIndexedDbDatabaseName(storePath)`, never assemble `/pgwasm/…`.
+**Warm upgrades.** Handle `LocalStoreUpgradeRequiredError.detail` on the same account/store. Check `reason` and `owedMutations`, and retry an offline refusal on reconnect.
+An explicit backup retry with `backupOnSchemaUpgradeRequired: true` can return the full store in `detail.backup`. Treat `status.cacheHydrating` as initial hydration across reloads. [Local store lifecycle](https://pgxsinkit.github.io/concepts/local-store-lifecycle/)
+
+**Use a plain `storePath`.** A capability-proven browser engine home uses OPFS-repacked. Fixed worker mode, a denied engine home and main-thread fallback use IndexedDB. Bun/Node uses the filesystem. A path containing `://` throws `InvalidStorePathError`.
+Tests spread `memoryStoreForTests("name")` from `@pgxsinkit/client/testing`. A provably non-persistent `pgwasmInstance` or `precreatedPgwasm` needs `testStoreAcknowledgment()` to open, otherwise it throws `NonPersistentStoreError`.
+For browser store GC, resolve the IndexedDB name with `storeIndexedDbDatabaseName(storePath)`.
 
 **Relaxed durability is the default**, declared once on the registry
 (`SyncRegistryDefinition.storage.durability`) — never on a minting surface, worker entry or attach site,

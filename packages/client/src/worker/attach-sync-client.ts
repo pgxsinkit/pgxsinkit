@@ -22,7 +22,7 @@ import type {
   WriteMode,
 } from "@pgxsinkit/contracts";
 import { StorageDeclarationRefusedError } from "@pgxsinkit/contracts";
-import type { Results } from "@pgxsinkit/pgwasm";
+import { type Results, StorageInUseError } from "@pgxsinkit/pgwasm";
 
 import type { BootReport } from "../boot-report";
 import { syncDebug } from "../debug";
@@ -44,7 +44,7 @@ import {
   type SyncTransaction,
   type SyncTransactionResult,
 } from "../index";
-import type { LocalStoreVersionEvent } from "../local-store";
+import { localStoreUpgradeRequiredFromWire, type LocalStoreVersionEvent } from "../local-store";
 import { createOpfsEffects, isOpfsRootUnavailableError, type OpfsEffectsDeps } from "../opfs-effects";
 import { ReadCacheResetRefusedError } from "../read-cache-reset";
 import { committedStoreUnreachableFromWire } from "../store-boot";
@@ -55,6 +55,7 @@ import {
   writeOpfsDeletionPending,
   writeStoreMetaRecord,
 } from "../store-meta";
+import { storeOwnershipWaitFromWire } from "../store-ownership-lock";
 import { readTestStoreMarker, storeIndexedDbDatabaseName } from "../store-path";
 import {
   CONTROL_PORT_DELIVERY_KEY,
@@ -218,6 +219,20 @@ export class ElectedEngineUnconstructibleError extends Error {
         `capability fallback — the platform can hold sync-access handles here.`,
     );
     this.name = "ElectedEngineUnconstructibleError";
+  }
+}
+
+/** The worker did not establish a route to the store before the connection deadline. */
+export class WorkerConnectionTimeoutError extends Error {
+  readonly phase: "placement" | "elected-engine";
+
+  constructor(phase: "placement" | "elected-engine", waitMs: number) {
+    super(
+      `[pgxsinkit] no ${phase === "placement" ? "worker placement reply" : "elected engine connection"} ` +
+        `after ${waitMs} ms. If another tab is using an older version of the app, close it, then retry this store.`,
+    );
+    this.name = "WorkerConnectionTimeoutError";
+    this.phase = phase;
   }
 }
 
@@ -678,6 +693,10 @@ export interface AttachSyncClientOptions<TRegistry extends SyncTableRegistry> {
    * the worker's `createSyncClient` then overlaps the shape catch-up with its local boot phases.
    */
   freshStore?: boolean;
+  /** Include a private store backup in the upgrade refusal. Enable only for an explicit recovery action. */
+  backupOnSchemaUpgradeRequired?: boolean;
+  /** Bounds each worker connection step (default 15 seconds), before the engine begins schema boot. */
+  connectionTimeoutMs?: number;
   /**
    * Restore the worker's store from a backup on attach (ADR-0035 decision 6) — the worker-mode `restoreFrom`.
    * A `File`/`Blob` as produced by {@link SyncClient.exportStore}; the facade decomposes it into a transferred
@@ -809,9 +828,8 @@ export interface AttachSyncClientOptions<TRegistry extends SyncTableRegistry> {
 export type AttachedSyncClient<TRegistry extends SyncTableRegistry> = SyncClient<TRegistry> & {
   notifyAuthChanged: () => void;
   /**
-   * Forward the app's Offline toggle to the worker (ADR-0032 S3). The worker owns convergence, so the
-   * tab cannot gate a local trigger; this sends `set-online`, which suppresses/resumes the worker's flush
-   * passes (resuming fires one immediate pass). The in-process client gates its own `autoSync` instead.
+   * Set the app's shared convergence pause (ADR-0032 S3). Resuming requests a pass immediately, subject
+   * to the engine's own browser connectivity signal. The in-process client gates its own `autoSync`.
    */
   setOnline: (online: boolean) => void;
 };
@@ -1040,6 +1058,10 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   options: AttachSyncClientOptions<TRegistry>,
 ): Promise<AttachedSyncClient<TRegistry>> {
   const codec = options.codec ?? identityCodec;
+  const connectionTimeoutMs = options.connectionTimeoutMs ?? 15_000;
+  if (!Number.isFinite(connectionTimeoutMs) || connectionTimeoutMs <= 0) {
+    throw new Error("[pgxsinkit] connectionTimeoutMs must be finite and greater than zero");
+  }
   const port = resolvePort(options);
   // The SharedWorker reconstruction factory (ADR-0049 D5), or undefined for a bare-instance/port input. Drives the
   // bridge-silence reconnect and the coordinator's keepalive SW-reconstruction; both re-invoke it for a fresh
@@ -1090,6 +1112,21 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   let adoptedSharedCoordinatorStore: string | undefined;
   // The placement decision is single-shot: once we act on the first `electionRequired` reply we ignore any repeat.
   let placementDecided = false;
+  let connectionTimeoutHandle: unknown;
+  const clearConnectionTimeout = (): void => {
+    if (connectionTimeoutHandle === undefined) return;
+    timers.clearTimeout(connectionTimeoutHandle);
+    connectionTimeoutHandle = undefined;
+  };
+  const awaitConnection = (phase: WorkerConnectionTimeoutError["phase"]): void => {
+    clearConnectionTimeout();
+    connectionTimeoutHandle = timers.setTimeout(() => {
+      connectionTimeoutHandle = undefined;
+      const error = new WorkerConnectionTimeoutError(phase, connectionTimeoutMs);
+      rejectPlacementKnown?.(error);
+      failFirstAttach(error);
+    }, connectionTimeoutMs);
+  };
   // Settles when the FIRST placement reply arrives (the bootstrap meta listener answers the query in BOTH SW
   // modes) — or REJECTS typed when the worker refuses this tab's storage declaration (ADR-0050), which arrives
   // in place of the placement reply. Every boot awaits it before the first handshake — see the send site.
@@ -1111,8 +1148,8 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   // when the FIRST attach ack lands from EITHER home — the in-scope SW engine (SW-direct / declared-idbfs / no-SW
   // baseline) OR the elected engine over the per-tab pipe (`onConnectPort`, after election delivers `connect-port`).
   // It REJECTS on a boot-failure ack, on detach, or — when election is required but the engine worker cannot be
-  // constructed — with the typed {@link ElectedEngineUnconstructibleError} (a WIRING failure, never a hang). With a
-  // constructible engine, the coordinator's own election spawns it and delivers the pipe, so no attach deadline exists.
+  // constructed — with the typed {@link ElectedEngineUnconstructibleError}. A connection deadline bounds
+  // waiting on a placement reply or an elected pipe, without timing out an engine's schema boot.
   let firstAttachSettled = false;
   let resolveFirstAttach!: () => void;
   let rejectFirstAttach!: (error: Error) => void;
@@ -1124,11 +1161,13 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   const settleFirstAttach = (): void => {
     if (firstAttachSettled) return;
     firstAttachSettled = true;
+    clearConnectionTimeout();
     resolveFirstAttach();
   };
   const failFirstAttach = (error: Error): void => {
     if (firstAttachSettled) return;
     firstAttachSettled = true;
+    clearConnectionTimeout();
     rejectFirstAttach(error);
   };
 
@@ -1217,6 +1256,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
     switch (event.kind) {
       case "status": {
         Object.assign(status, event.status);
+        if (event.status.cacheHydrating === undefined) delete status.cacheHydrating;
         if (event.status.groups === undefined) delete status.groups;
         if (event.status.lastError === undefined) delete status.lastError;
         if (event.status.lastReadAt === undefined) delete status.lastReadAt;
@@ -1341,6 +1381,8 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
           // a client whose engine failed to boot); a no-op once the first attach already settled (a re-attack ack).
           failFirstAttach(bootError);
         } else {
+          if (ack.cacheHydrating === undefined) delete status.cacheHydrating;
+          else status.cacheHydrating = ack.cacheHydrating;
           if (ack.engineReady) markReady();
           resolveLocalReadReady();
           // Late-attach milestone fold: the stage may have already crossed (or failed) before this tab
@@ -1575,6 +1617,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
    */
   async function onConnectPort(identity: EngineIdentity, pipe: BridgePort | undefined): Promise<void> {
     if (detached || pipe === undefined) return;
+    if (placementDecided) clearConnectionTimeout();
     // A duplicate for the SAME identity we already piped is a no-op (never re-pipe the same engine).
     if (currentEngineIdentity !== undefined && engineIdentityEquals(currentEngineIdentity, identity)) return;
     const replacing = hasPipe;
@@ -1674,6 +1717,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
    */
   function onPlacementResult(result: PlacementQueryResult): void {
     if (detached || placementDecided) return;
+    clearConnectionTimeout();
     placementDecided = true;
     placementResult = result;
     resolvePlacementKnown?.();
@@ -1694,6 +1738,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
       );
       return;
     }
+    if (!hasPipe) awaitConnection("elected-engine");
     // ADOPT an existing PROVISION grant for this store if one is registered (ADR-0049 step 8, fault row
     // "provision then attach, same tab → attach adopts the provision grant; never self-queued"): reuse the same
     // coordinator + its already-granted lock + already-spawned engine — `claimForAttach` adds NO second lock
@@ -1994,6 +2039,8 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
     // ADR-0049: a detach BEFORE the first attach ack settles fails `attachSyncClient` (a detach-during-boot rejects
     // the attach rather than leaving it pending) — with the SAME "client detached" error the pre-firstAttachReady
     // handshake rejection used, preserving the ADR-0040 P2 contract (idempotent once the attach already resolved).
+    clearConnectionTimeout();
+    rejectPlacementKnown?.(detachError());
     failFirstAttach(detachError());
     failWriteReady(disposedError);
     failBootSettled(disposedError);
@@ -2030,6 +2077,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
       silenceHandle = undefined;
     }
     if (pagehideListener) pageWindow?.removeEventListener("pagehide", pagehideListener);
+    pageWindow?.removeEventListener("online", onlineListener);
     // Tear down BOTH listeners: the bridge listener on the data port, the control listener on the control port.
     dataPort.removeEventListener("message", listener);
     controlPort.removeEventListener("message", controlListener);
@@ -2039,9 +2087,14 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   // Structural window guard — this file compiles without the DOM lib (it also runs under tests/workers).
   interface PageLifecycleWindowLike {
     addEventListener(type: "pagehide" | "pageshow", handler: (event: { persisted: boolean }) => void): void;
+    addEventListener(type: "online", handler: () => void): void;
     removeEventListener(type: "pagehide" | "pageshow", handler: (event: { persisted: boolean }) => void): void;
+    removeEventListener(type: "online", handler: () => void): void;
   }
   const pageWindow = (globalThis as { window?: PageLifecycleWindowLike }).window;
+  // Some browsers only emit online events in the window. An attached tab can wake the current engine
+  // without setting shared connectivity state that would outlive the tab or the current data port.
+  const onlineListener = () => postBridgeMessage(currentDataPort(), codec, "wake", { reason: "online" });
   const pagehideListener = pageWindow
     ? (event: { persisted: boolean }) => {
         if (!event.persisted) detachFromWorker();
@@ -2088,6 +2141,9 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
       ...(options.storage ? { storage: options.storage } : {}),
       ...(memoryOverride ? { testStoreBackend: "memory" as const } : {}),
       ...(options.executionLimit ? { executionLimit: options.executionLimit } : {}),
+      ...(options.backupOnSchemaUpgradeRequired === true && !firstAttachSettled
+        ? { backupOnSchemaUpgradeRequired: true }
+        : {}),
       ...(includeRestore && restoreWire ? { restore: restoreWire } : {}),
       ...(options.syncEnabled != null || options.role != null || options.freshStore != null
         ? {
@@ -2109,6 +2165,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
   // placement query in BOTH SW modes, so this reliably drives election. In SW-direct / declared-idbfs (and
   // the no-placement / plain-port case) the reply is `electionRequired: false` (or absent) and the SW-port
   // attach below acks normally — a plain in-scope host attach.
+  awaitConnection("placement");
   controlPort.postMessage({ [DECLARATION_KEY]: options.storage ?? {} });
   controlPort.postMessage({ [PLACEMENT_QUERY_KEY]: true });
   // EVERY boot awaits the placement reply before the first handshake (ADR-0050). The worker only installs the
@@ -2150,6 +2207,7 @@ export async function attachSyncClient<const TRegistry extends SyncTableRegistry
     throw error;
   }
   status.isRunning = true;
+  pageWindow?.addEventListener("online", onlineListener);
 
   // ─── Live-rows seam (ADR-0032 S2 §4) ─────────────────────────────────────────────────────────────
   const subscribeLiveRows = async <TRow extends Record<string, unknown>>(
@@ -2965,11 +3023,16 @@ function deriveEngineWorkerFactory(swScriptUrl: string | undefined): (() => Elec
  * better still — it rebuilds the CLASS, so `instanceof` holds on the tab side too.
  */
 function rebuildError(error: RpcResultPayload["error"]): Error {
+  if (error?.name === "StorageInUseError") return new StorageInUseError(error.message);
   if (error?.name === "ReadCacheResetRefusedError" && error.detail && typeof error.detail === "object") {
     const reason = (error.detail as { reason?: unknown }).reason;
     if (reason === "peer-tabs" || reason === "live-reads") return new ReadCacheResetRefusedError(reason);
   }
   if (error && "detail" in error) {
+    const upgradeRequired = localStoreUpgradeRequiredFromWire(error.detail);
+    if (upgradeRequired !== undefined) return upgradeRequired;
+    const ownershipWait = storeOwnershipWaitFromWire(error.detail);
+    if (ownershipWait !== undefined) return ownershipWait;
     const mismatch = executionLimitMismatchFromWire(error.detail);
     if (mismatch !== undefined) return mismatch;
     // An attach refused because the engine's in-flight spare provision outran the adoption budget: the host

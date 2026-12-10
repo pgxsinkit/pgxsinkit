@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, mock } from "bun:test";
 
 import { bigint, boolean, uuid, varchar } from "drizzle-orm/pg-core";
 
@@ -981,6 +981,89 @@ describe("Offline toggle over the bridge (ADR-0032 S3, set-online)", () => {
     expect(online).toContain(false);
     expect(online).toContain(true);
   });
+});
+
+describe("browser connectivity in worker mode", () => {
+  it.each(["engine", "tab"])(
+    "drains the shared journal on reconnect through the %s after the first tab closes",
+    async (wakeSource) => {
+      const network = { onLine: false };
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: network });
+      // Finish loading the worker's WASM assets before supplying a tab window or replacing fetch.
+      const pgwasm = await makePgwasm();
+      const host = defineSyncWorker({
+        registry: todosRegistry,
+        controlPlaneUrl: "http://127.0.0.1:1",
+        streamBaseUrl: "http://127.0.0.1:1/v1/stream",
+        batchWriteUrl: "http://127.0.0.1:1/api/mutations",
+        ...testStoreAcknowledgment(),
+        precreatedPgwasm: Promise.resolve(pgwasm),
+        syncEnabled: false,
+        installGlobal: false,
+        convergenceIntervalMs: 10_000_000,
+        maxMutationAttempts: 1,
+      });
+      hosts.push(host);
+
+      const sent = Promise.withResolvers<string>();
+      const fetchMock = mock(async (_input: string, init?: RequestInit) => {
+        if (!network.onLine) throw new TypeError("Network connection lost");
+        const [{ mutationId }] = (JSON.parse(String(init?.body)) as { mutations: [{ mutationId: string }] }).mutations;
+        sent.resolve(mutationId);
+        return Response.json({ acks: [{ mutationId, status: "acked", serverUpdatedAtUs: "1" }] });
+      });
+      const originalFetch = globalThis.fetch;
+      const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+      const browserWindow = new EventTarget();
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      try {
+        if (wakeSource === "tab") {
+          // Supply a window only to the attaching tabs. The worker already bound its own event source.
+          Object.defineProperty(globalThis, "window", { configurable: true, value: browserWindow });
+        }
+        const attach = () =>
+          attachSyncClient({
+            registry: todosRegistry,
+            port: connectRaw(host).port2 as unknown as never,
+            ...memoryStoreForTests(`worker-reconnect-${wakeSource}`),
+            getToken: async () => ({ accessToken: "t", expiresAt: Date.now() + 3_600_000 }),
+          });
+        const first = await attach();
+        const second = await attach();
+        await second.ready;
+
+        await first.mutate.create("todos", {
+          id: "01963227-d4c7-72db-b858-f89f6af80007",
+          title: "Keep through reconnect",
+          done: false,
+        });
+        await first.stop();
+        await second.flush();
+        const [staged] = await second.readMutationDetails("todos");
+        expect(staged).toMatchObject({ status: "pending", attemptCount: 0 });
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        network.onLine = true;
+        // The interval is hours away. Wait for the automatic pass before using flush as a settlement barrier.
+        const timeout = setTimeout(() => sent.reject(new Error("The online event did not wake convergence")), 3_000);
+        try {
+          const target = wakeSource === "tab" ? browserWindow : (globalThis as unknown as EventTarget);
+          target.dispatchEvent(new Event("online"));
+          expect(await sent.promise).toBe(staged!.mutationId);
+        } finally {
+          clearTimeout(timeout);
+        }
+        await second.flush();
+        expect((await second.readMutationDetails("todos"))[0]).toMatchObject({ status: "acked", attemptCount: 1 });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+        else Reflect.deleteProperty(globalThis, "window");
+      }
+    },
+  );
 });
 
 describe("the DECLARED store engine (ADR-0050 addendum 2026-09-08)", () => {

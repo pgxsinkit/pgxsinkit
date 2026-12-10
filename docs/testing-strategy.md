@@ -54,6 +54,14 @@ create defaults, transient-error retention, and interrupted rollback recovery. R
 rebuilt overlay commit atomically. Explicit retry also repairs an older persisted failed-400 unit with
 a rejected successor, including units spanning tables, without resending it or unrelated work.
 
+`mutation-quarantine.test.ts` checks that a browser-reported disconnect preserves the mutation ID
+through reconnect. A disconnect before dispatch consumes no attempt. An interrupted request after
+dispatch keeps its attempt evidence and stays retryable. Definitive server refusals and the cap for
+online server failures still apply. The pre-upgrade drain excludes attempted rows even when an
+explicit retry has reset their status to pending. `worker-provision-offline.test.ts` drives two
+attached tabs over the bridge and checks that the shared journal flushes on reconnect even after
+the tab that staged the write detaches.
+
 ## Migration snapshot compatibility
 
 Both validation gates run the installed Drizzle Kit's `check` against the reference and board
@@ -163,6 +171,13 @@ handles (Chromium `NoModificationAllowedError`), and fails with `StoreOwnershipW
 under a live owner. `tests/unit/store-ownership-lock.test.ts` proves it with fake locks and a refusing OPFS;
 `quiesce.browser.test.ts` destroys by path while the owner provably holds the lock and asserts the destroy
 parks on it, then deletes once the owner leaves.
+
+Different production worker URLs can start separate SharedWorkers even with the same name. The elected
+engine's per-store leader lock and pgwasm's IndexedDB open lock still exclude a second engine.
+`attach-placement.test.ts` covers `WorkerConnectionTimeoutError` for a missing placement reply or missing
+elected data pipe. The latter case releases its queued leader claim. These connection deadlines stop
+when the route reaches the engine, independently of local-schema boot or sync readiness. Upgrade refusals
+cross the worker bridge with their structured details, including a backup only for an explicit recovery request.
 
 Where OPFS cannot be opened at all (`getDirectory()` rejects, as in Playwright's WebKit contexts), destroy
 records "OPFS deletion pending" in IndexedDB instead of failing, and the next boot that can reach OPFS deletes

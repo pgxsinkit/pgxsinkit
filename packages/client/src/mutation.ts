@@ -29,6 +29,7 @@ import {
 
 import { drizzle } from "@pgxsinkit/pgwasm/drizzle";
 
+import { isBrowserOffline } from "./convergence";
 import {
   clearMutationRecoveryMarkerIfSettled,
   readMutationRecoveryRequired,
@@ -209,6 +210,8 @@ export interface CreateMutationRuntimeOptions<TRegistry extends SyncTableRegistr
    * multi-slice drain path without enqueueing hundreds of mutations).
    */
   flushBatchSize?: number;
+  /** Limit the pre-upgrade drain to optimistic writes with no recorded send attempt. */
+  onlyUnattempted?: boolean;
   /**
    * Invoked after a flush whenever mutations transition to `quarantined` (terminal,
    * permanently rejected). Receives the newly-quarantined details so the app can surface
@@ -1019,6 +1022,7 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
         mutationUrls.batch,
         maxMutationAttempts,
         flushBatchSize,
+        options.onlyUnattempted ?? false,
         table,
         resolveAuthToken,
         options.requestHeaders,
@@ -1154,6 +1158,7 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
       if (unitRows.length === 0) {
         return { acks: [] };
       }
+      assertBrowserOnline();
 
       // Prepare the unit's rows (entity key + envelope payload) and group them by table.
       const prepared: PreparedBatchRow[] = [];
@@ -1230,9 +1235,13 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
       const url = mutationUrls.authoritative;
       let acksByMutationId: Map<string, BatchMutationAck["acks"][number]>;
       let rejectedRequest: MutationRequestError | undefined;
+      let requestDispatched = false;
 
       try {
         const authToken = await untilAborted(Promise.resolve(options.getAuthToken?.()));
+        assertBrowserOnline();
+        disposeController.signal.throwIfAborted();
+        requestDispatched = true;
         let response = await fetch(url, {
           method: "POST",
           headers: buildRequestHeaders(authToken, options.requestHeaders),
@@ -1242,6 +1251,7 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
 
         if ([401, 403].includes(response.status) && options.getAuthToken) {
           const retryToken = await untilAborted(Promise.resolve(options.getAuthToken()));
+          assertBrowserOnline();
           response = await fetch(url, {
             method: "POST",
             headers: buildRequestHeaders(retryToken, options.requestHeaders),
@@ -1251,7 +1261,7 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
         }
 
         if (!response.ok) {
-          const text = await response.text();
+          const text = await response.text().catch(() => "");
           throw new MutationRequestError(
             text.length > 0 ? text : `Authoritative write responded with ${response.status}`,
             response.status,
@@ -1262,6 +1272,11 @@ export function createMutationRuntime<TRegistry extends SyncTableRegistry>(
         const responseJson = (await response.json()) as BatchMutationAck;
         acksByMutationId = new Map(responseJson.acks.map((ack) => [ack.mutationId, ack]));
       } catch (error) {
+        if (shouldDeferSend(error, disposeController.signal)) {
+          await deferSendingRows(options.db, byContext, requestDispatched, error);
+          await settleRecoveryMarker();
+          throw error;
+        }
         // A definitive structural refusal declines this whole atomic unit. Settle it through the same
         // rejection path as a typed business refusal, then preserve the foreground request error.
         // Transport, auth and server faults leave the outcome unknown and keep the edits for a retry.
@@ -2478,6 +2493,7 @@ function buildEntityInputJoin(pkColumnNames: string[], pkColumns: PgColumn[]): S
 interface PendingBatchRow extends MutationRow {
   tableKey: string;
   enqueuedAtUs: string;
+  sentAtUs: string | null;
   /** The resolved Base server version (ADR-0015), or null for a create or blind write. */
   baseServerVersion: string | null;
 }
@@ -2588,17 +2604,28 @@ function buildPendingRowsProjection(context: TableContext) {
     lastError: sql<string | null>`${journal.lastError}`.as("lastError"),
     conflictReason: sql<string | null>`${journal.conflictReason}`.as("conflictReason"),
     nextRetryAtUs: sql<string | null>`${journal.nextRetryAtUs}::text`.as("nextRetryAtUs"),
+    sentAtUs: sql<string | null>`${journal.sentAtUs}::text`.as("sentAtUs"),
     serverUpdatedAtUs: sql<string | null>`${journal.serverUpdatedAtUs}::text`.as("serverUpdatedAtUs"),
     baseServerVersion: buildResolvedBaseServerVersion(context).as("baseServerVersion"),
     enqueuedAtUs: sql<string>`${journal.enqueuedAtUs}::text`.as("enqueuedAtUs"),
   };
 }
 
-async function readPendingBatchRows(db: MutationDb, contexts: TableContext[], nowUs: string, batchSize: number) {
+async function readPendingBatchRows(
+  db: MutationDb,
+  contexts: TableContext[],
+  nowUs: string,
+  batchSize: number,
+  onlyUnattempted: boolean,
+) {
   if (contexts.length === 0) {
     return [] as PendingBatchRow[];
   }
 
+  const blockingStatuses = ["pending", "failed", "sending", "quarantined"];
+  // A successor authored before a conflict needs its author to review it. A compatibility drain
+  // cannot make that decision, even when normal convergence can send past the conflicted row.
+  if (onlyUnattempted) blockingStatuses.push("conflicted");
   const branches = contexts.map((context) => {
     const journal = context.tables.journal;
     const earlier = alias(journal, "earlier");
@@ -2607,7 +2634,9 @@ async function readPendingBatchRows(db: MutationDb, contexts: TableContext[], no
       .from(journal)
       .where(
         and(
-          inArray(journal.status, ["pending", "failed"]),
+          onlyUnattempted
+            ? and(eq(journal.status, "pending"), eq(journal.attemptCount, 0), isNull(journal.sentAtUs))
+            : inArray(journal.status, ["pending", "failed"]),
           // ADR-0022: pessimistic rows are flushed by the authoritative unit path (flushUnit), never the
           // optimistic batch — exclude them here so a tagged write is never optimistically sent. The
           // `NOT LIKE 'pessimistic%'` also excludes a `pessimistic-blind` row (ADR-0022 addendum), which
@@ -2626,7 +2655,7 @@ async function readPendingBatchRows(db: MutationDb, contexts: TableContext[], no
                   // server applies them in author order. The quarantined status is included: a
                   // later mutation must not flush past a prerequisite the server permanently
                   // rejected (it would itself fail); resolving the quarantine unblocks the queue.
-                  inArray(earlier.status, ["pending", "failed", "sending", "quarantined"]),
+                  inArray(earlier.status, blockingStatuses),
                 ),
               ),
           ),
@@ -2688,12 +2717,51 @@ function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+function assertBrowserOnline(): void {
+  if (isBrowserOffline()) throw new TypeError("Browser is offline");
+}
+
+/** Pause a send interrupted by browser connectivity or runtime shutdown without hiding a server refusal. */
+function shouldDeferSend(error: unknown, signal?: AbortSignal): boolean {
+  return !(error instanceof MutationRequestError) && (isBrowserOffline() || signal?.aborted === true);
+}
+
+async function deferSendingRows(
+  db: MutationDb,
+  byTable: Map<string, PreparedBatchRow[]>,
+  requestDispatched: boolean,
+  error: unknown,
+): Promise<void> {
+  const nowUs = nowMicroseconds();
+  for (const rows of byTable.values()) {
+    await applyMutationStatusUpdates(
+      db,
+      rows[0]!.context,
+      rows.map((row) => ({
+        mutationId: row.mutationId,
+        status: requestDispatched || row.status === "failed" ? "failed" : "pending",
+        // Once fetch starts, the server may have applied the write. Retain the evidence of that send
+        // for later recovery and compatibility checks even though this interruption does not quarantine it.
+        attemptCount: row.attemptCount + (requestDispatched ? 1 : 0),
+        updatedAtUs: nowUs,
+        sentAtUs: row.sentAtUs,
+        replaceSentAtUs: !requestDispatched,
+        nextRetryAtUs: row.nextRetryAtUs,
+        lastError: requestDispatched ? (error instanceof Error ? error.message : String(error)) : row.lastError,
+        lastHttpStatus: requestDispatched ? null : row.lastHttpStatus,
+        conflictReason: requestDispatched ? null : row.conflictReason,
+      })),
+    );
+  }
+}
+
 async function flushBatch(
   db: MutationDb,
   tableContexts: Record<string, TableContext>,
   batchMutationUrl: string,
   maxAttempts: number,
   batchSize: number,
+  onlyUnattempted: boolean,
   tableFilter?: string,
   getAuthToken?: () => Promise<string | undefined>,
   requestHeaders?: Record<string, string>,
@@ -2701,13 +2769,16 @@ async function flushBatch(
   markSendingScope?: MarkSendingScope,
   signal?: AbortSignal,
 ): Promise<FlushBatchResult> {
-  const contexts = filterContexts(tableContexts, tableFilter);
-  const nowUs = nowMicroseconds();
   const quarantinedMutationIds: string[] = [];
   const conflictedMutationIds: string[] = [];
+  const noSend = { processedCount: 0, affectedContexts: [], quarantinedMutationIds, conflictedMutationIds };
+  if (isBrowserOffline() || signal?.aborted) return noSend;
+
+  const contexts = filterContexts(tableContexts, tableFilter);
+  const nowUs = nowMicroseconds();
 
   // Collect send-eligible mutations across all target tables.
-  const pendingRows = await readPendingBatchRows(db, contexts, nowUs, batchSize);
+  const pendingRows = await readPendingBatchRows(db, contexts, nowUs, batchSize, onlyUnattempted);
   const pending: PreparedBatchRow[] = [];
   const pendingByTable = new Map<string, PreparedBatchRow[]>();
 
@@ -2754,13 +2825,9 @@ async function flushBatch(
     // journal commit (or everything is already in-flight/backed-off) — the write then waits for a
     // later pass. Worth seeing explicitly when chasing flush latency.
     syncDebug("flushBatch: no send-eligible mutations this pass");
-    return {
-      processedCount: 0,
-      affectedContexts: [],
-      quarantinedMutationIds,
-      conflictedMutationIds,
-    };
+    return noSend;
   }
+  if (isBrowserOffline() || signal?.aborted) return noSend;
 
   syncDebug("flushBatch sending to board-write", { count: pending.length });
 
@@ -2809,15 +2876,19 @@ async function flushBatch(
 
   let responseOk = false;
   let acksByMutationId: Map<string, BatchMutationAck["acks"][number]> = new Map();
+  let requestDispatched = false;
   try {
     // Resolve the auth token and the network round-trip separately: in the board, `getAuthToken` calls
     // `supabase.auth.getSession()` per send, which can itself stall (token refresh) and would otherwise
     // be invisibly folded into "the write was slow".
     const authStart = typeof performance !== "undefined" ? performance.now() : Date.now();
     const authToken = await raceAbort(getAuthToken?.() ?? Promise.resolve(undefined), signal);
+    assertBrowserOnline();
     const fetchStart = typeof performance !== "undefined" ? performance.now() : Date.now();
     syncDebug("board-write auth token resolved", { ms: Math.round(fetchStart - authStart) });
 
+    signal?.throwIfAborted();
+    requestDispatched = true;
     let response = await fetch(batchMutationUrl, {
       method: "POST",
       headers: buildRequestHeaders(authToken, requestHeaders),
@@ -2826,9 +2897,11 @@ async function flushBatch(
     });
 
     if ([401, 403].includes(response.status) && getAuthToken) {
+      const retryToken = await raceAbort(getAuthToken(), signal);
+      assertBrowserOnline();
       response = await fetch(batchMutationUrl, {
         method: "POST",
-        headers: buildRequestHeaders(await raceAbort(getAuthToken(), signal), requestHeaders),
+        headers: buildRequestHeaders(retryToken, requestHeaders),
         body: jsonStringifyPayload({ mutations }),
         signal: signal ?? null,
       });
@@ -2845,7 +2918,7 @@ async function flushBatch(
         acks: responseJson.acks.map((ack) => `${ack.mutationId.slice(0, 8)}:${ack.status}`),
       });
     } else {
-      const text = await response.text();
+      const text = await response.text().catch(() => "");
       throw new MutationRequestError(
         text.length > 0 ? text : `Bulk write responded with ${response.status}`,
         response.status,
@@ -2853,6 +2926,10 @@ async function flushBatch(
       );
     }
   } catch (error) {
+    if (shouldDeferSend(error, signal)) {
+      await deferSendingRows(db, pendingByTable, requestDispatched, error);
+      return noSend;
+    }
     const failedAtUs = nowMicroseconds();
     const httpStatus = error instanceof MutationRequestError ? error.status : null;
     const errorMessage = error instanceof Error ? error.message : "Unknown batch write failure";

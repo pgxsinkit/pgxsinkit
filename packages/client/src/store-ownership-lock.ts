@@ -45,6 +45,8 @@ export const STORE_OWNERSHIP_WAIT_MS = 10_000;
 /** The store is still owned by another live context after the bounded wait — the owner never released it. */
 export class StoreOwnershipWaitError extends Error {
   readonly storePath: string;
+  readonly waitMs: number;
+
   constructor(storePath: string, waitMs: number) {
     super(
       `[pgxsinkit] the OPFS store "${storePath}" is still owned by another live engine after ${waitMs} ms. ` +
@@ -52,7 +54,21 @@ export class StoreOwnershipWaitError extends Error {
     );
     this.name = "StoreOwnershipWaitError";
     this.storePath = storePath;
+    this.waitMs = waitMs;
   }
+
+  get detail(): { kind: "store-ownership-wait"; storePath: string; waitMs: number } {
+    return { kind: "store-ownership-wait", storePath: this.storePath, waitMs: this.waitMs };
+  }
+}
+
+export function storeOwnershipWaitFromWire(detail: unknown): StoreOwnershipWaitError | undefined {
+  if (typeof detail !== "object" || detail === null || !("kind" in detail) || detail.kind !== "store-ownership-wait") {
+    return undefined;
+  }
+  if (!("storePath" in detail) || typeof detail.storePath !== "string") return undefined;
+  if (!("waitMs" in detail) || typeof detail.waitMs !== "number") return undefined;
+  return new StoreOwnershipWaitError(detail.storePath, detail.waitMs);
 }
 
 function resolveDefaultLocks(): OwnershipLocks | null {

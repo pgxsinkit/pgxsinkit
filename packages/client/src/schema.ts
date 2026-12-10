@@ -35,6 +35,13 @@ interface ResolvedProjection {
   reconcileTrigger: string;
 }
 
+/** Relation names recorded so a later registry can retire the cache of a removed entry. */
+export interface LocalCacheRelation {
+  syncedName: string;
+  derivedViews: string[];
+  reconcileFunction?: string;
+}
+
 /** Local key/value metadata table for current-store safety, boot state, and registry identity. */
 export const LOCAL_META_TABLE = "pgxsinkit_local_meta";
 
@@ -1136,6 +1143,58 @@ function buildJournalSequenceName(journalTable: string) {
   return `${journalTable}_mutation_seq`;
 }
 
+/** Physical durable relations and column definitions used during a store upgrade. */
+export function getLocalUpgradeTables(registry: SyncTableRegistry) {
+  const localSchema = getSyncRegistrySchema(registry);
+  return Object.entries(registry)
+    .filter(([, entry]) => entry.retention !== "ephemeral")
+    .map(([key, entry]) => {
+      const projection = getClientProjection(entry, key, localSchema);
+      const columns = getProjectedColumns(entry).map(({ propertyKey, column }) => {
+        const value = column.default;
+        const defaultSql =
+          typeof value === "string"
+            ? quoteSqlStringLiteral(value)
+            : typeof value === "boolean" ||
+                typeof value === "bigint" ||
+                (typeof value === "number" && Number.isFinite(value))
+              ? String(value)
+              : undefined;
+        return {
+          propertyKey,
+          name: column.name,
+          type: mapColumnType(column, localSchema),
+          nullable: !column.notNull,
+          defaultSql,
+        };
+      });
+      return {
+        key,
+        entry,
+        projection,
+        columns,
+        syncedName: baseProjection(entry, key).syncedTable ?? key,
+        syncedPrimaryKey: getLocalSyncPrimaryKeyColumns(entry),
+      };
+    });
+}
+
+export function getLocalCacheRelations(registry: SyncTableRegistry): LocalCacheRelation[] {
+  return getLocalUpgradeTables(registry).map(({ entry, syncedName }) => ({
+    syncedName,
+    derivedViews:
+      entry.mode === "readonly"
+        ? []
+        : [`${syncedName}_sync_state`, ...(entry.view ? [getViewConfig(entry.view).name] : [])],
+    ...(entry.mode === "readonly" ? {} : { reconcileFunction: `${syncedName}_reconcile_on_sync` }),
+  }));
+}
+
+/** Additive enum changes must be applied before recreating their dependent cache tables. */
+export function getLocalUpgradeEnums(registry: SyncTableRegistry) {
+  return collectEnumDefinitions(registry, getSyncRegistrySchema(registry));
+}
+
 /**
  * Drop the reconstructible **read cache** — the synced tables and their read-model views
  * and reconcile triggers/functions — while preserving the authority tables (overlay,
@@ -1169,8 +1228,7 @@ export function buildDropReadCacheSql<TRegistry extends SyncTableRegistry>(
 /**
  * Wipe the **entire** local store provisioned from the registry — the read cache plus the
  * authority tables (overlay, journal, sequences), the enum types, and the local-meta row.
- * This is the full teardown reused by `destroy()` (ADR-0005 decision 5) and by the
- * drain-then-drop upgrade once a clean drain has confirmed nothing is owed (ADR-0006).
+ * This is the full teardown used by `destroy()` (ADR-0005 decision 5).
  */
 export function buildWipeLocalStoreSql<TRegistry extends SyncTableRegistry>(registry: TRegistry): string {
   const localSchema = getSyncRegistrySchema(registry);

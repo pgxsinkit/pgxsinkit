@@ -15,7 +15,14 @@ import { pgTable, uuid } from "drizzle-orm/pg-core";
 
 import type { SyncTableRegistry } from "@pgxsinkit/contracts";
 
-import { attachSyncClient, identityCodec, isBridgeEnvelope, postBridgeMessage } from "../../packages/client/src/index";
+import {
+  attachSyncClient,
+  identityCodec,
+  isBridgeEnvelope,
+  LocalStoreUpgradeRequiredError,
+  postBridgeMessage,
+  WorkerConnectionTimeoutError,
+} from "../../packages/client/src/index";
 import {
   ElectedEngineUnconstructibleError,
   type ElectedEngineWorker,
@@ -33,7 +40,8 @@ import {
   engineRelocatedToWire,
 } from "../../packages/client/src/worker/engine-control";
 import { ENGINE_CONTROL_ENVELOPE_KEY as KEY } from "../../packages/client/src/worker/engine-router";
-import type { BridgePort } from "../../packages/client/src/worker/protocol";
+import { createIdleStoreHandover } from "../../packages/client/src/worker/idle-store-handover";
+import type { AttachPayload, BridgePort } from "../../packages/client/src/worker/protocol";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 const settle = async (n = 4) => {
@@ -53,6 +61,40 @@ const attachRegistry = {
 
 const ID0: EngineIdentity = { swInstanceId: "sw-1", generation: 0 };
 const ID1: EngineIdentity = { swInstanceId: "sw-1", generation: 1 };
+
+it("keeps an IDB worker alive without acknowledging a failed final persist", async () => {
+  const storePath = `handover-${crypto.randomUUID()}`;
+  const observed = Promise.withResolvers<void>();
+  const retirement = Promise.withResolvers<void>();
+  let closedWorker = false;
+  const owner = createIdleStoreHandover(
+    storePath,
+    () => {
+      observed.resolve();
+      return retirement.promise;
+    },
+    () => {
+      closedWorker = true;
+    },
+  );
+  const requester = new BroadcastChannel(`pgxsinkit:handover:${storePath}`);
+  try {
+    let acknowledged = false;
+    requester.addEventListener("message", () => {
+      acknowledged = true;
+    });
+    requester.postMessage({ type: "release-idle-store", request: crypto.randomUUID() });
+    await observed.promise;
+    retirement.reject(new Error("final IDB persist failed"));
+    await retirement.promise.catch(() => undefined);
+    await tick();
+    expect(acknowledged).toBe(false);
+    expect(closedWorker).toBe(false);
+  } finally {
+    requester.close();
+    owner?.close();
+  }
+});
 
 let openChannels: MessageChannel[] = [];
 const track = (channel: MessageChannel): MessageChannel => {
@@ -215,6 +257,88 @@ function makeTimers(): {
 // ─── 1. Guard: no pgx0049 traffic → today's behavior, byte-identical ─────────────
 
 describe("no pgx0049 traffic — the SW-direct / no-SW baseline is unchanged", () => {
+  it("makes cache hydration visible before the worker's first status event", async () => {
+    const channel = track(new MessageChannel());
+    const worker = channel.port1 as unknown as BridgePort;
+    worker.addEventListener("message", ({ data }) => {
+      if (data && typeof data === "object" && PLACEMENT_QUERY_KEY in data) {
+        worker.postMessage({
+          [PLACEMENT_RESULT_KEY]: { engineHome: "shared-worker", electionRequired: false, swInstanceId: "worker" },
+        });
+      }
+      if (isBridgeEnvelope(data) && data.type === "attach") {
+        postBridgeMessage(worker, identityCodec, "attach-ack", { alreadyBooted: true, cacheHydrating: true });
+      }
+    });
+    worker.start?.();
+    const statusReceived = Promise.withResolvers<unknown>();
+    const client = await attachSyncClient({
+      registry: attachRegistry,
+      port: channel.port2 as unknown as BridgePort,
+      onStatusChange: statusReceived.resolve,
+    });
+    expect(client.status.cacheHydrating).toBe(true);
+    postBridgeMessage(worker, identityCodec, "event", { kind: "status", status: { phase: "ready", isRunning: true } });
+    await statusReceived.promise;
+    expect(client.status.cacheHydrating).toBeUndefined();
+    await client.stop();
+  });
+
+  it("returns the typed upgrade refusal and opt-in backup over the worker bridge", async () => {
+    const channel = track(new MessageChannel());
+    const worker = channel.port1 as unknown as BridgePort;
+    const backup = new Blob(["original store"]);
+    let requestedBackup: boolean | undefined;
+    worker.addEventListener("message", ({ data }) => {
+      if (data && typeof data === "object" && PLACEMENT_QUERY_KEY in data) {
+        worker.postMessage({
+          [PLACEMENT_RESULT_KEY]: { engineHome: "shared-worker", electionRequired: false, swInstanceId: "worker" },
+        });
+      }
+      if (!isBridgeEnvelope(data) || data.type !== "attach") return;
+      requestedBackup = (identityCodec.decode(data.payload) as AttachPayload).backupOnSchemaUpgradeRequired;
+      const error = new LocalStoreUpgradeRequiredError({
+        kind: "local-store-upgrade-required",
+        reason: "offline",
+        previousFingerprint: "old",
+        nextFingerprint: "new",
+        owedMutations: 1,
+        backup,
+      });
+      postBridgeMessage(worker, identityCodec, "attach-ack", {
+        alreadyBooted: false,
+        error: { message: error.message, name: error.name, detail: error.detail },
+      });
+    });
+    worker.start?.();
+
+    const failure: unknown = await attachSyncClient({
+      registry: attachRegistry,
+      port: channel.port2 as unknown as BridgePort,
+      backupOnSchemaUpgradeRequired: true,
+    }).catch((error: unknown) => error);
+    expect(requestedBackup).toBe(true);
+    expect(failure).toBeInstanceOf(LocalStoreUpgradeRequiredError);
+    if (!(failure instanceof LocalStoreUpgradeRequiredError)) throw new Error("Expected worker upgrade refusal");
+    expect(failure.detail.owedMutations).toBe(1);
+    expect(await failure.detail.backup?.text()).toBe("original store");
+  });
+
+  it("settles and detaches if the worker never answers placement", async () => {
+    const channel = track(new MessageChannel());
+    const clock = makeTimers();
+    const attaching = attachSyncClient({
+      registry: attachRegistry,
+      port: channel.port2 as unknown as BridgePort,
+      timers: clock.timers,
+    });
+    clock.tick();
+    const error: unknown = await attaching.catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(WorkerConnectionTimeoutError);
+    expect(error).toMatchObject({ phase: "placement" });
+    expect(clock.pending()).toBe(0);
+  });
+
   it("a plain attach + rpc round-trips exactly as before", async () => {
     const channel = track(new MessageChannel());
     const engine = engineOn(channel.port1, { autoAnswerRpc: true, rpcValue: 42 });
@@ -615,7 +739,7 @@ function makeFakeLocks(): { locks: CoordinatorDeps["locks"]; requests: { name: s
  * `swScriptUrl` is given the reply carries it (ADR-0049 D5), so the tab auto-derives the elected engine; without it
  * the reply has no derivable URL, so a tab with no `createEngineWorker` override fails attach typed.
  */
-function makeElectingSwPort(swScriptUrl?: string): { port: BridgePort } {
+function makeElectingSwPort(swScriptUrl?: string, acknowledgeAttach = true): { port: BridgePort } {
   const listeners = new Set<(event: { data: unknown }) => void>();
   const emit = (data: unknown) => {
     for (const l of [...listeners]) l({ data });
@@ -643,7 +767,7 @@ function makeElectingSwPort(swScriptUrl?: string): { port: BridgePort } {
         return;
       }
       if (!isBridgeEnvelope(message)) return;
-      if (message.type === "attach") {
+      if (message.type === "attach" && acknowledgeAttach) {
         queueMicrotask(() => {
           postBridgeMessage(emitPort, identityCodec, "attach-ack", { alreadyBooted: false });
           postBridgeMessage(emitPort, identityCodec, "event", {
@@ -780,6 +904,26 @@ describe("an electionRequired placement reply creates the coordinator (ADR-0049 
 
     await client.stop();
     expect(fakeLocks.requests[0]!.signal?.aborted).toBe(true);
+  });
+
+  it("releases a queued leader claim when a different router never delivers an engine pipe", async () => {
+    const sw = makeElectingSwPort(undefined, false);
+    const fakeLocks = makeFakeLocks();
+    const clock = makeTimers();
+    const attaching = attachSyncClient({
+      registry: attachRegistry,
+      port: sw.port,
+      createEngineWorker: noopEngineWorker,
+      timers: clock.timers,
+      electionIo: { locks: fakeLocks.locks },
+    });
+    expect(fakeLocks.requests).toHaveLength(1);
+    clock.tick();
+    const error: unknown = await attaching.catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(WorkerConnectionTimeoutError);
+    expect(error).toMatchObject({ phase: "elected-engine" });
+    expect(fakeLocks.requests[0]?.signal?.aborted).toBe(true);
+    expect(clock.pending()).toBe(0);
   });
 
   it("no override AND no derivable URL → attach fails with the typed ElectedEngineUnconstructibleError (WIRING failure)", async () => {

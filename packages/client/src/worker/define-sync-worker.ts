@@ -25,10 +25,10 @@ import {
   resolveStorageDeclaration,
   StorageDeclarationRefusedError,
 } from "@pgxsinkit/contracts";
-import type { PostgresBuild, QueryOptions } from "@pgxsinkit/pgwasm";
+import { type PostgresBuild, type QueryOptions, StorageInUseError } from "@pgxsinkit/pgwasm";
 import { drizzleParsers } from "@pgxsinkit/pgwasm/drizzle";
 
-import { type ConvergenceTrigger, createIntervalConvergenceTrigger } from "../convergence";
+import { type ConvergenceTrigger, createBrowserConvergenceTrigger } from "../convergence";
 import { setSyncDebugSink, syncDebug } from "../debug";
 import { describeErrorChain } from "../error-chain";
 import type { EventLaneOptions } from "../event-lane";
@@ -46,7 +46,7 @@ import {
   type SyncClient,
 } from "../index";
 import { wrapLiveQueryForMaterialization } from "../live-rows-sql";
-import type { LocalStoreVersionEvent } from "../local-store";
+import { LocalStoreUpgradeRequiredError, type LocalStoreVersionEvent } from "../local-store";
 import { createOpfsEffects } from "../opfs-effects";
 import { type PlacementProbeResult, probeOpfsSyncAccess } from "../placement-probe";
 import { ReadCacheResetRefusedError } from "../read-cache-reset";
@@ -68,6 +68,7 @@ import {
   wrapControlEnvelope as controlEnvelope,
 } from "./engine-control";
 import { createEngineRouter, type EngineRouter, type RouterPort } from "./engine-router";
+import { createIdleStoreHandover } from "./idle-store-handover";
 import {
   createLiveQueryManager,
   type LiveQueryManager,
@@ -405,6 +406,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
 
   const ports = new Set<BridgePort>();
   const attachedPorts = new Set<BridgePort>();
+  let inFlightRpcCount = 0;
   const liveSubs = new Map<string, LiveSub>();
   // The live-query lifecycle (pgwasm registration, diff listener, and the ADR-0040 decision-1 awaited-teardown
   // set) lives in a single manager owned per engine. Created lazily on first subscribe because it needs the
@@ -472,18 +474,20 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
   let provisionHeartbeat: ReturnType<typeof setInterval> | null = null;
 
   // ─── Outbound-convergence gate — the tab's Offline toggle over the bridge (ADR-0032 S3) ───────────
-  // The worker owns convergence; the tab forwards its Offline flag as `set-online`. When suppressed the
-  // interval trigger's `shouldConverge` returns false (writes stage in the journal, unsent) and a `wake`
-  // is ignored; resuming fires one immediate pass so the queue flushes at once.
+  // Browser connectivity belongs to the engine realm, so no tab can leave stale connectivity behind.
+  // The explicit app toggle also gates automatic passes. Both mutation and Event drivers subscribe here.
   let convergenceSuppressed = false;
-  let fireConvergence: (() => void) | null = null;
-  const baseTrigger = createIntervalConvergenceTrigger(convergenceIntervalMs);
+  const convergenceWakeups = new Set<() => void>();
+  const wakeConvergence = () => {
+    for (const onSignal of convergenceWakeups) onSignal();
+  };
+  const baseTrigger = createBrowserConvergenceTrigger({ intervalMs: convergenceIntervalMs });
   const gatedTrigger: ConvergenceTrigger = {
     subscribe: (onSignal) => {
-      fireConvergence = onSignal;
+      convergenceWakeups.add(onSignal);
       const unsubscribe = baseTrigger.subscribe(onSignal);
       return () => {
-        fireConvergence = null;
+        convergenceWakeups.delete(onSignal);
         unsubscribe();
       };
     },
@@ -597,6 +601,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
   // ─── Engine boot — reuse createSyncClient verbatim (ADR-0032 decision 1/4) ────────────────────────
   let client: SyncClient<TRegistry> | null = null;
   let bootPromise: Promise<SyncClient<TRegistry>> | null = null;
+  let idleStoreHandover: ReturnType<typeof createIdleStoreHandover>;
   // The role the engine actually booted with (from the FIRST attach's config). Later attaches compare
   // their requested role against this and get a warning on mismatch (ADR-0032 FIX 5) — never a reject.
   let bootedRole: string | undefined;
@@ -750,6 +755,8 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
     // The adopted spare's create timing feeds `BootReport.provision` (ADR-0034); absent otherwise.
     const provisionStamp = adoptingProvisioned ? provisioned!.stamp : undefined;
     if (adoptingProvisioned) {
+      // The boot owns this handle now and closes it on failure. A retry must open the store again.
+      provisioned = null;
       syncDebug("worker adopting provisioned store", { storePath });
     }
     if (restoreFrom) {
@@ -758,7 +765,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
     // Gate the store create on the resolved placement grant (ADR-0049 step 10b, elected-engine self-probe fix):
     // `placementOpfsAccess` / `placementEngineHome` are read INSIDE this `.then`, after the probe settles, so the
     // elected dedicated engine boots the OPFS-repacked backend it actually holds instead of racing to `idbfs`.
-    bootPromise = createSyncClient<TRegistry>({
+    const clientOptions: CreateSyncClientOptions<TRegistry> = {
       registry,
       controlPlaneUrl: options.controlPlaneUrl,
       streamBaseUrl: options.streamBaseUrl,
@@ -771,6 +778,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
       // Restore rides the boot attach (ADR-0035 decision 6): createSyncClient seeds the fresh store via
       // `loadDataDir`, boots offline, and quarantines the recovered journal.
       ...(restoreFrom ? { restoreFrom } : {}),
+      ...(attach.backupOnSchemaUpgradeRequired === true ? { backupOnSchemaUpgradeRequired: true } : {}),
       // Boot observability (ADR-0034): label the report `worker`, and forward the provision stamp so an
       // adopted spare's initdb cost is reported rather than a create this boot never ran.
       bootMode: "worker",
@@ -809,8 +817,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
       // path's explicit hint distinguishes them.
       ...(attach.config?.freshStore === true ? { freshStore: true } : {}),
       getAuthToken: getWorkerAuthToken,
-      // The worker owns convergence via the interval trigger, GATED by the tab's Offline toggle
-      // (`set-online`); tabs additionally forward online/visibility as `wake` pass requests (below).
+      // The worker owns convergence. Tabs can also send a wake on browsers without worker online events.
       autoSync: gatedTrigger,
       syncEnabled: attach.config?.syncEnabled ?? options.syncEnabled ?? true,
       ...(options.requestHeaders ? { requestHeaders: options.requestHeaders } : {}),
@@ -836,8 +843,23 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
       // tail runs in the background, announced to tabs via the `writeReady`/`bootSettled` milestone messages
       // wired in the attach handler below. The stage-1 `await booted.bootSettled` shim is deleted: attach no
       // longer waits for the whole boot, which is exactly the behavioural change this stage delivers.
+    };
+    const scope = globalThis as { close?: () => void };
+    if (placementEngineHome === "shared-worker" && typeof scope.close === "function") {
+      idleStoreHandover ??= createIdleStoreHandover(storePath, retireIdbHostIfIdle, () => scope.close?.());
+    }
+    const attempt = createSyncClient<TRegistry>(clientOptions).catch(async (error: unknown) => {
+      if (!(error instanceof StorageInUseError) || !idleStoreHandover || options.pgwasmInstance) throw error;
+      if (!(await idleStoreHandover.requestRelease())) throw error;
+      // Native IDB ownership is checked again on this fresh open, even after a cooperative acknowledgement.
+      const { precreatedPgwasm: _consumed, provisionStamp: _stamp, ...retryOptions } = clientOptions;
+      return createSyncClient<TRegistry>(retryOptions);
     });
-    return bootPromise;
+    bootPromise = attempt;
+    void attempt.catch(() => {
+      if (bootPromise === attempt) bootPromise = null;
+    });
+    return attempt;
   };
 
   const whenBooted = () => bootedPromise;
@@ -1201,6 +1223,14 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
         // Pre-spawn the raw store (initdb only), idle and schemaless, for the first attach to adopt
         // (ADR-0032 decision 5). A no-op once the engine has booted or a store is already provisioned.
         const provision = payload as ProvisionPayload;
+        if (closing) {
+          postBridgeMessage(port, codec, "provision-ack", {
+            ok: false,
+            error: serializeError(new StorageInUseError("The previous worker is closing. Retry this store.")),
+            ...(provision.storeId ? { storeId: provision.storeId } : {}),
+          });
+          break;
+        }
         const storePath = provision.storePath ?? provision.storeId ?? options.storePath ?? "pgxsinkit-overlay-v1";
         // The testing memory-backend override rides as an explicit wire field (ADR-0036) — a symbol does not
         // survive structured clone, so the store's backend selection travels here and is passed to createStore.
@@ -1380,10 +1410,17 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
         const { online } = payload as SetOnlinePayload;
         convergenceSuppressed = !online;
         syncDebug("worker convergence gate", { online });
-        if (online) fireConvergence?.();
+        if (online) wakeConvergence();
         break;
       }
       case "attach": {
+        if (closing) {
+          postBridgeMessage(port, codec, "attach-ack", {
+            alreadyBooted: bootPromise !== null,
+            error: serializeError(new StorageInUseError("The previous worker is closing. Retry this store.")),
+          });
+          break;
+        }
         if (resettingReadCache) {
           // A new tab must not inherit boot readiness while the cache has been emptied. Re-enter the
           // normal attach only after the reset has restored schema and current group hydration.
@@ -1481,9 +1518,11 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
             // Ack AFTER the engine exists so the tab's subsequent traffic (rpc/subscribe) has a client to
             // hit; the ack fires AT `localReadReady` (Option B) and folds the current milestone set +
             // engine-ready edge for a late-joining tab (ADR-0041 / ADR-0032 FIX 3).
+            if (!ports.has(port)) return;
             attachedPorts.add(port);
             postBridgeMessage(port, codec, "attach-ack", {
               alreadyBooted,
+              ...(booted.status.cacheHydrating !== undefined ? { cacheHydrating: booted.status.cacheHydrating } : {}),
               ...(engineReadyFired ? { engineReady: true } : {}),
               ...milestoneAckFields(),
               // The started-state snapshot (ADR-0059). `attachSyncClient` resolves at THIS ack, and the
@@ -1494,14 +1533,15 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
             postBridgeMessage(port, codec, "event", { kind: "status", status: booted.status });
           },
           (error: unknown) => {
-            // The engine boot rejected: tell THIS attaching tab so it rejects `attachSyncClient` instead of
-            // hanging on the ack (ADR-0032 FIX 1), and clear `bootPromise` so a later attach retries the
-            // boot. Do NOT clear `provisioned`: a resolved provisioned pgwasm holds the only open handle on
-            // that store, so a retry must adopt it (createSyncClient falls back internally if it rejected).
-            if (!alreadyBooted) bootPromise = null;
+            // A waiting peer can observe the same refusal without receiving a backup another tab requested.
+            const wire = serializeError(error);
+            if (error instanceof LocalStoreUpgradeRequiredError && attach.backupOnSchemaUpgradeRequired !== true) {
+              const { backup: _backup, ...detail } = error.detail;
+              wire.detail = detail;
+            }
             postBridgeMessage(port, codec, "attach-ack", {
               alreadyBooted,
-              error: serializeError(error),
+              error: wire,
             });
           },
         );
@@ -1521,6 +1561,11 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
       case "rpc": {
         const { op, args } = payload as RpcPayload;
         const id = envelope.id;
+        if (closing) {
+          postBridgeMessage(port, codec, "rpc-result", { ok: false, error: { message: "The worker is closing." } }, id);
+          break;
+        }
+        inFlightRpcCount += 1;
         void (async () => {
           let result: RpcResultPayload;
           // An export artefact (backup tarball or diagnostic SQL) crosses zero-copy: transfer its
@@ -1538,6 +1583,8 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
             result = { ok: true, value };
           } catch (error) {
             result = { ok: false, error: serializeError(error) };
+          } finally {
+            inFlightRpcCount -= 1;
           }
           // ADR-0059's ordering guarantee, for EVERY op rather than a curated list: several ops move the
           // started state (`ensureSynced`/`desync`/`discardEphemeral` explicitly, a `guardedQuery` or an
@@ -1577,10 +1624,8 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
         break;
       }
       case "wake": {
-        // A tab forwarded online/visibilitychange (or a manual nudge): treat it as a convergence pass request
-        // so a write flushes promptly without waiting for the worker's interval tick (decision 5 seam).
-        // Suppressed while the Offline toggle is off — a wake must not flush a simulated-offline board.
-        if (!convergenceSuppressed) void bootPromise?.then((active) => void active.flush());
+        // The signal requests a pass. The engine's gate still decides whether to send.
+        wakeConvergence();
         break;
       }
       default:
@@ -1645,7 +1690,17 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
     port.start?.();
   };
 
-  const closeHost = async (): Promise<void> => {
+  const retireIdbHostIfIdle = (): Promise<void> | undefined => {
+    if (closing || ports.size > 0 || inFlightRpcCount > 0 || client?.pgwasm.storage.kind !== "idb") return;
+    return closeHost();
+  };
+
+  let hostClosePromise: Promise<void> | undefined;
+  const closeHost = (): Promise<void> => (hostClosePromise ??= closeEngine());
+
+  const closeEngine = async (): Promise<void> => {
+    // Make the decision and stop accepting new attachments in the same turn.
+    closing = true;
     const closeStartedAt = nowStamp();
     const retirementPhase = (phase: string, data?: Record<string, unknown>): void =>
       syncDebug("worker retirement phase", {
@@ -1672,7 +1727,6 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
       // `closing`, mark every mid-await subscribe cancelled, and await every in-flight `handleSubscribe` task.
       // This guarantees the manager exists (if any subscribe created one) BEFORE `dispose()` runs, and that no
       // subscribe can create a registration afterwards — each resumes into the `closing` early-bail instead.
-      closing = true;
       for (const pending of pendingSubscribes.values()) pending.cancelled = true;
       retirementPhase("pending-subscriptions-wait-started", { count: inFlightSubscribes.size });
       await Promise.allSettled([...inFlightSubscribes]);

@@ -141,7 +141,7 @@ export interface ProvisionAckPayload {
   ok: boolean;
   storeId?: string;
   /** Present when `!ok` — the initdb/create failed; the worker falls back to a fresh create at attach. */
-  error?: { message: string };
+  error?: BridgeErrorWire;
 }
 
 /**
@@ -177,6 +177,8 @@ export interface AttachPayload {
   testStoreBackend?: "memory";
   /** ADR-0049 D5: the tab's engine-construction limit, checked by the host before it acknowledges attach. */
   executionLimit?: { maxDispatchMs?: number };
+  /** Explicit recovery request to include a backup if this store needs a schema upgrade. */
+  backupOnSchemaUpgradeRequired?: boolean;
   /**
    * Restore the store from a backup on THIS attach (ADR-0035 decision 6) — the worker-mode carrier of
    * `createSyncClient`'s `restoreFrom`. Restore rides the FIRST attach (the boot attach): a `File`/`Blob`
@@ -209,8 +211,8 @@ export interface AttachPayload {
 /**
  * tab → worker: gate the worker's outbound convergence (the board's Offline toggle, ADR-0032 S3). In
  * in-process mode the toggle gates the local `autoSync` trigger; the worker owns convergence instead, so
- * the tab forwards the flag and the worker suppresses/resumes its flush passes. Going back online fires
- * one immediate pass so queued writes flush without waiting for the next interval tick.
+ * the tab forwards the flag and the worker suppresses/resumes its flush passes. Resuming requests a pass
+ * immediately, subject to the worker's browser connectivity signal.
  */
 export interface SetOnlinePayload {
   online: boolean;
@@ -228,6 +230,8 @@ export type BootMilestone = "writeReady" | "bootSettled";
 /** worker → tab: attach acknowledged. `alreadyBooted` is false for the attach that booted the engine. */
 export interface AttachAckPayload {
   alreadyBooted: boolean;
+  /** Cache trust when the tab receives its attached client, before the separate status event. */
+  cacheHydrating?: boolean;
   /**
    * True when the engine's initial sync had ALREADY fired by the time this attach was acked (a late
    * attach, ADR-0032 FIX 3). `ready` is monotonic in-process — once it resolves it stays resolved even if

@@ -111,6 +111,147 @@ function attributedRejectFetch(rejectedEntityIds: string[], reason = "includes a
 }
 
 describe("mutation quarantine (ADR-0006)", () => {
+  it.each([false, true])(
+    "preserves the same staged write through reconnect (disconnect during send: %s)",
+    async (disconnectDuringSend) => {
+      const onQuarantine = mock(() => undefined);
+      const { db, runtime } = await createAuthorsRuntime({ maxMutationAttempts: 1, onQuarantine });
+      const ack = attributedRejectFetch([]);
+      const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+      const network = { onLine: disconnectDuringSend };
+      let disconnectNextSend = disconnectDuringSend;
+      const fetchMock = mock(async (input: unknown, init?: { body?: unknown }) => {
+        if (disconnectNextSend) {
+          disconnectNextSend = false;
+          network.onLine = false;
+        }
+        if (!network.onLine) throw new TypeError("Network connection lost");
+        return ack(input, init);
+      });
+      const originalFetch = globalThis.fetch;
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: network });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      try {
+        await runtime.create("authors", { id: "01963227-d4c7-72db-b858-f89f6af80007", name: "Offline edit" });
+        const [staged] = await runtime.readMutationDetails("authors");
+        await runtime.flush("authors");
+
+        const sendsBeforeReconnect = disconnectDuringSend ? 1 : 0;
+        expect(fetchMock).toHaveBeenCalledTimes(sendsBeforeReconnect);
+        expect((await runtime.readMutationDetails("authors"))[0]).toMatchObject({
+          mutationId: staged!.mutationId,
+          status: disconnectDuringSend ? "failed" : "pending",
+          attemptCount: sendsBeforeReconnect,
+        });
+        const journal = getJournalTable(demoSyncRegistry, "authors");
+        const [journalEntry] = await drizzleOver(db).select({ sentAtUs: journal.sentAtUs }).from(journal);
+        expect(journalEntry).toBeDefined();
+        expect(journalEntry!.sentAtUs !== null).toBe(disconnectDuringSend);
+
+        network.onLine = true;
+        await runtime.flush("authors");
+
+        expect(fetchMock).toHaveBeenCalledTimes(sendsBeforeReconnect + 1);
+        expect((await runtime.readMutationDetails("authors"))[0]).toMatchObject({
+          mutationId: staged!.mutationId,
+          status: "acked",
+          attemptCount: sendsBeforeReconnect + 1,
+        });
+        expect(onQuarantine).not.toHaveBeenCalled();
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+        else Reflect.deleteProperty(globalThis, "navigator");
+      }
+    },
+  );
+
+  it("applies a server rejection received as the browser goes offline", async () => {
+    const { runtime } = await createAuthorsRuntime();
+    const network = { onLine: true };
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const originalFetch = globalThis.fetch;
+    const rejected = rejectingFetch(422);
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: network });
+    globalThis.fetch = (async (input, init) => {
+      network.onLine = false;
+      return rejected(input, init);
+    }) as typeof fetch;
+
+    try {
+      await runtime.create("authors", { id: "01963227-d4c7-72db-b858-f89f6af80008", name: "Invalid edit" });
+      await runtime.flush("authors");
+      expect((await runtime.readMutationDetails("authors"))[0]).toMatchObject({
+        status: "quarantined",
+        attemptCount: 1,
+        lastHttpStatus: 422,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+      else Reflect.deleteProperty(globalThis, "navigator");
+    }
+  });
+
+  it("sends only previously unsent optimistic writes during a pre-upgrade drain", async () => {
+    const { runtime } = await createAuthorsRuntime({ onlyUnattempted: true });
+    const originalFetch = globalThis.fetch;
+    const attemptedId = "01963227-d4c7-72db-b858-f89f6af80009";
+    const unsentId = "01963227-d4c7-72db-b858-f89f6af8000a";
+    globalThis.fetch = transportErrorFetch(503) as unknown as typeof fetch;
+
+    try {
+      await runtime.create("authors", { id: attemptedId, name: "Unknown outcome" });
+      await runtime.flush("authors");
+      // Re-queue the failed row immediately. Its pending status does not erase the previous attempt.
+      await runtime.retryFailed("authors");
+      await runtime.create("authors", { id: unsentId, name: "Unsent work" });
+
+      const ack = attributedRejectFetch([]);
+      globalThis.fetch = ack as unknown as typeof fetch;
+      await runtime.flush("authors");
+      const details = await runtime.readMutationDetails("authors");
+      expect(details.find((row) => row.entityKey["id"] === attemptedId)).toMatchObject({
+        status: "pending",
+        attemptCount: 1,
+      });
+      expect(details.find((row) => row.entityKey["id"] === unsentId)).toMatchObject({
+        status: "acked",
+        attemptCount: 1,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("leaves a successor pending when its predecessor conflicts during a pre-upgrade drain", async () => {
+    const { runtime } = await createAuthorsRuntime({ onlyUnattempted: true });
+    const originalFetch = globalThis.fetch;
+    const conflict = mock(async (_input: unknown, init?: RequestInit) => {
+      const { mutations } = JSON.parse(String(init?.body)) as { mutations: { mutationId: string }[] };
+      return Response.json({ acks: mutations.map(({ mutationId }) => ({ mutationId, status: "conflicted" })) });
+    });
+    globalThis.fetch = conflict as unknown as typeof fetch;
+
+    try {
+      const id = "01963227-d4c7-72db-b858-f89f6af8000b";
+      await runtime.create("authors", { id, name: "First edit" });
+      await runtime.update("authors", { id }, { name: "Successor" });
+      await runtime.flush("authors");
+
+      const details = await runtime.readMutationDetails("authors");
+      expect(conflict).toHaveBeenCalledTimes(1);
+      expect(details.find((row) => row.mutationKind === "create")?.status).toBe("conflicted");
+      expect(details.find((row) => row.mutationKind === "update")).toMatchObject({
+        status: "pending",
+        attemptCount: 0,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("quarantines a structural 4xx rejection, surfaces it, and never retries it", async () => {
     const quarantined: MutationDetail[][] = [];
     const { runtime } = await createAuthorsRuntime({

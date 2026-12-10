@@ -114,17 +114,23 @@ overlay), so the server remains authoritative.
 
 ## Terminal dispositions and rollback
 
-Most writes ack and clear on echo. Two outcomes are **terminal** — the server will not accept the write
-as-is — and each keeps the optimistic overlay so the edit is never silently lost, surfaces a callback,
-and now has a **symmetric discard** that rolls the overlay back:
+Most writes are acknowledged and clear when their changes arrive on the read stream. Two terminal
+states require review. Each keeps the optimistic overlay, surfaces a callback and supports an
+explicit discard.
 
 - **`conflicted`** (ADR-0015, the `reject-if-stale` policy) — a stale edit the server declined because
   the row moved on. Fires `onConflict`; the app shows a resolve/diff UI and either resolves it as a new
   write or rolls it back with **`discardConflict(table, entityKey)`**.
-- **`quarantined`** (ADR-0006) — a structurally-rejected write (a 4xx the server will never accept:
-  a validation failure, or a permanent policy denial such as an RLS `42501`). Fires `onQuarantine`; the
-  app surfaces it and either re-authors + resubmits or rolls it back with
-  **`discardQuarantined(table, entityKey)`**.
+- **`quarantined`** (ADR-0006) — automatic delivery has stopped. Causes include a structural
+  rejection, a permanent policy denial, exhausted retries, and recovery from a backup with
+  unconfirmed writes. Inspect the status and reason before resolving the edit. A missing
+  acknowledgement can mean the server already applied it. The app can roll back the local
+  edit with **`discardQuarantined(table, entityKey)`** after the user reviews it.
+
+While the browser reports offline, a flush preserves the queued edit and its retry budget.
+Reconnection wakes convergence. If the connection drops after a request was dispatched,
+the journal retains evidence of that attempt. Inspect the authoritative record before
+re-authoring a change whose delivery is uncertain.
 
 Both discards do the same thing for their status: delete the entity's terminal journal rows and clear
 its kept overlay row, so the read model falls back to the synced (server) value and the entity **accepts

@@ -29,6 +29,10 @@ Worker mode is a facade **pair** with the same client shape as `createSyncClient
   `createSyncClient` (the write API, Drizzle reads, live rows, `localReadReady`/`writeReady`/`ready`/`status`/
   `stop`), transparently proxied to the shared engine, plus `notifyAuthChanged` and `setOnline`.
 
+The engine pauses sending when the browser reports that it is offline and wakes convergence on reconnect.
+Use `setOnline` for an app-controlled pause shared by the attached tabs. Resuming it requests a pass
+immediately when the engine's browser connectivity allows it.
+
 `attachSyncClient` resolves at **local-read readiness** — the worker's engine has an open store with a
 compatible schema, so cached rows are queryable immediately (offline included). Writes are safe the moment
 attach resolves: every write method transparently awaits `writeReady` (the write runtime + boot recovery) in
@@ -185,6 +189,13 @@ Pass `extendedLifetime: true` on every SharedWorker construction. Chromium 148+ 
 after the last client leaves, which can let a pending relaxed IndexedDB snapshot land and can warm-start a
 quickly reopened tab. Firefox and Safari ignore the unknown option safely. It does not retain Chromium's
 elected engine worker and is not part of the OPFS durability guarantee.
+
+After a deployment, old and new worker script URLs can have separate SharedWorkers for the same store.
+The store still has one owner. An IndexedDB owner with handover support can release the store when
+all its tabs have detached and their requests have settled. It saves the final local snapshot before
+the new worker tries to open the database again. If an earlier worker still owns the store, close its
+tabs and retry. A retained worker from a release without handover support may require closing the
+browser before retrying the same store.
 
 ### The storage declaration on the wire (ADR-0050)
 
