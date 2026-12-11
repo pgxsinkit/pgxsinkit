@@ -98,13 +98,13 @@
     "validate:refresh": "PGXSINKIT_FORCE=1 bun run validate:full"
   },
   "dependencies": {
-    "jose": "6.3.0"
+    "jose": "6.3.1"
   },
   "devDependencies": {
     "@pgxsinkit/board-schema": "workspace:*",
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@tanstack/intent": "^0.5.7",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
@@ -112,13 +112,13 @@
     "drizzle-kit": "rc",
     "drizzle-orm": "rc",
     "drizzle-seed": "rc",
-    "hono": "5.0.0",
-    "postgres": "4.2.0",
+    "hono": "5.0.1",
+    "postgres": "4.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "tsrs": "7.1.0-rc.1",
+    "tsrs": "7.1.0-rc.3",
     "typescript": "^7.0.2",
-    "vite": "8.4.1",
+    "vite": "8.4.2",
     "zod": "4.6.7"
   },
   "packageManager": "bun@1.4.5",
