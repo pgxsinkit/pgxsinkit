@@ -95,6 +95,14 @@ vocabulary.
 
 ## Working rules
 
+- On workstations opted into the local validation queue, use the ordinary root
+  validation, test and integration scripts. They share one turn per machine with
+  other participating repositories. Allow a waiting job to proceed when the
+  active command finishes. Do not invoke internal `steps:*` scripts directly or
+  set `LOCAL_VALIDATION_ACTIVE` yourself. The opt-in launcher in `scripts/queued.ts`
+  uses `~/.config/validation-queue/runner.ts` and its sibling `jobs` directory.
+  CI and machines without that configuration directory run directly.
+
 - **The published docs site (`apps/docs/`) is consumer-facing.** Write every page for someone
   installing and using `@pgxsinkit/*`, never for the maintainer or an AI assistant. Keep
   maintainer-/contributor-only material out of it — monorepo / unbuilt-workspace-source workflows,

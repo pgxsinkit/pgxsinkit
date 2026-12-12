@@ -12,4 +12,4 @@ if ((${#staged_files[@]} == 0)); then
 fi
 
 echo "→ Delegating staged commit checks to bun run validate"
-bun run validate
+LOCAL_VALIDATION_PRIORITY=commit bun run validate

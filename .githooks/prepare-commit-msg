@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Also runs for automatic merge messages and commits made with --no-verify.
+if [[ ${2:-} == merge || -f $(git rev-parse --git-path MERGE_HEAD) ]]; then
+  echo "Merge commits are forbidden. Preserve linear history." >&2
+  exit 1
+fi
