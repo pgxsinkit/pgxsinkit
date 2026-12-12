@@ -48,6 +48,7 @@ describe("client facade contract", () => {
       registry: projectsSyncRegistry,
       createServer: (readPath) =>
         createSyncServer({
+          authorizeMutations: () => "test-fixture",
           registry: projectsSyncRegistry,
           db: serverDb.db,
           resolveAuthClaims: fixedTestClaims,

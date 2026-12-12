@@ -21,7 +21,7 @@ about the runtime around it, not the toolkit code.
 The trivial case. Either export the handler, or use the bundled `start()` helper:
 
 ```ts
-const server = createSyncServer({ registry, db, resolveAuthClaims, readPath: { engine, key } });
+const server = createSyncServer({ registry, db, resolveAuthClaims, authorizeMutations, readPath: { engine, key } });
 export default { fetch: server.fetch }; // Bun.serve picks this up
 // or: await server.start();           // the only Bun-specific helper
 ```
@@ -60,7 +60,7 @@ they apply however you deploy. Here they are with their fixes.
    `/api/mutations` path:
 
    ```ts
-   const server = createSyncServer({ registry, db, resolveAuthClaims });
+   const server = createSyncServer({ registry, db, resolveAuthClaims, authorizeMutations });
 
    Deno.serve((request) => {
      const url = new URL(request.url);
@@ -105,7 +105,7 @@ they apply however you deploy. Here they are with their fixes.
 Splitting the deployment into three functions is a deployment choice for the first two and a **design
 requirement** for the third:
 
-- **write** — `createSyncServer({ registry, db, resolveAuthClaims })` **without** `readPath` registers
+- **write** — `createSyncServer({ registry, db, resolveAuthClaims, authorizeMutations })` **without** `readPath` registers
   only the mutation route. Wrap with the path rewrite from step 1.
 - **control plane** (`sync`) —
   `createSyncServer({ registry, resolveAuthClaims, readPath: { engine, key } })` serves
@@ -225,29 +225,29 @@ does not carry. Set both to the same schema, or neither.
 
 ### Durable mutation receipts
 
-Use receipts when a client must recover the original outcome after losing a write response. Enable the
-server before turning on [receipt delivery in the client](/concepts/write-path/#recovering-a-lost-acknowledgement).
+Every mutation uses a durable receipt. Configure the write service before serving client writes.
 
 1. Re-export `mutationReceiptsSchema` and `mutationReceiptsTable` from `@pgxsinkit/server` in the schema
    your Drizzle config reads. Generate and apply the migration. The ledger lives in `pgxsinkit_private`
    and has RLS enabled. Its owner can write it directly. If the trusted write service connects as
    a separate role, grant it schema usage and table SELECT and INSERT, with RLS policies for that role.
    Keep the schema private and the table outside your sync registry.
-2. Configure `resolveAuthClaims` and `mutationReceipts.authorize` on `createSyncServer`. The latter
+2. Configure `resolveAuthClaims` and `authorizeMutations` on `createSyncServer`. The latter
    runs for each dispatch, including retries. Check current access for **every** member and return a
    stable namespace for the application or tenant. Return `null` to refuse access. The server also
    binds receipts to the verified subject. Use the same namespace across token renewal and server restarts. Keep each client journal bound to its original account and tenant.
    For a delete, choose an authorization check that remains valid after the row is gone.
-3. Route POST requests for both `/api/mutations/receipts/v1` and `/api/mutations/receipts/v1/unit`
-   to this server. Preserve and expose the `X-Pgxsinkit-Mutation-Receipts` acknowledgement header if
-   a gateway manages CORS. The same client installation can still have older journal entries that
-   require the original mutation routes.
+3. Route both `POST /api/mutations` and `POST /api/mutations/unit` to this service. Each client
+   sends the same mutation ID on every delivery of an intent.
+
 4. Retain receipts for the life of the write database. Back up and recover the ledger together with
    the rows and side effects it covers. Deleting a receipt while retaining the effects makes an old
-   retry ambiguous. Keep a receipt-aware server in place while covered intents could still be presented.
+   retry ambiguous.
 
 For a custom write handler, call `applyMutationsWithReceipts` **inside a database transaction** after
-checking current authorization. Its callback receives only the unseen mutations. Apply the domain
+checking current authorization. If checking a retained result requires a different resource lookup,
+use `authorizeReplay` to check those members in the same transaction. A refusal aborts a mixed batch
+before any new member runs. The apply callback receives only the unseen mutations. Apply the domain
 changes, record any transactional outbox entries, and read the resulting server versions using that
 same transaction. Return one acknowledgement per supplied mutation. A retry can then return the
 stored acknowledgement without repeating that callback. A separate external service needs its own

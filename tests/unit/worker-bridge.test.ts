@@ -26,7 +26,6 @@ import {
   buildCopyFromBlobStatement,
   CommittedStoreUnreachableError,
   defineSyncWorker,
-  type DefineSyncWorkerOptions,
   ExecutionLimitMismatchError,
   getReadModelView,
   getSyncedLocalTable,
@@ -94,10 +93,7 @@ let channels: MessageChannel[] = [];
 
 // Boot the worker over a PREPOPULATED memory pgwasm (skips the ~2s initdb) handed in as `precreatedPgwasm`
 // — the client still applies schema + reconcile, exactly the `storePath` path a browser worker would take.
-async function makeHost(
-  executionLimit?: { maxDispatchMs?: number },
-  allowQuarantinedMutationRetry?: DefineSyncWorkerOptions<TodosRegistry>["allowQuarantinedMutationRetry"],
-): Promise<SyncWorkerHost<TodosRegistry>> {
+async function makeHost(executionLimit?: { maxDispatchMs?: number }): Promise<SyncWorkerHost<TodosRegistry>> {
   const pg = await createPgwasm({ build: cBuild, loadDataDir: await prepopulatedDataDir(), extensions: { live } });
   const host = defineSyncWorker({
     registry: todosRegistry,
@@ -112,7 +108,6 @@ async function makeHost(
     installGlobal: false,
     convergenceIntervalMs: 10_000_000, // never fire the interval during a test
     ...(executionLimit ? { executionLimit } : {}),
-    ...(allowQuarantinedMutationRetry ? { allowQuarantinedMutationRetry } : {}),
   });
   hosts.push(host);
   return host;
@@ -649,16 +644,9 @@ describe("raw inspection RPC round trip (ADR-0032 S2)", () => {
     expect(result).toBeUndefined();
   });
 
-  it("checks scoped quarantine retry policy in the worker", async () => {
+  it("checks generic quarantine retry eligibility in the worker", async () => {
     const request = { table: "todos", mutationId: "e0000000-0000-0000-0000-000000000000", attemptCount: 1 } as const;
-    const disabled = await attach(await makeHost());
-    expect(await disabled.client.inspectQuarantinedMutationRetry(request)).toEqual({
-      status: "refused",
-      reason: "disabled",
-    });
-    expect(await disabled.client.retryQuarantinedMutation(request)).toEqual({ status: "refused", reason: "disabled" });
-
-    const enabled = await attach(await makeHost(undefined, () => ({ preview: { title: "Reviewed title" } })));
+    const enabled = await attach(await makeHost());
     expect(await enabled.client.inspectQuarantinedMutationRetry(request)).toEqual({
       status: "refused",
       reason: "not-eligible",

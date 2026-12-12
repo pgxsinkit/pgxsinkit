@@ -3,8 +3,8 @@ import { jsonb, pgSchema, primaryKey, text, timestamp } from "drizzle-orm/pg-cor
 import type { MutationAck } from "@pgxsinkit/contracts";
 
 /**
- * Export this schema and table from the server's Drizzle schema before enabling mutation receipts. Receipt v1
- * retains outcomes for the lifetime of the database. Pruning a row would allow its intent to run again.
+ * Include this schema and table in the server's Drizzle migration before serving mutation writes.
+ * Receipts retain outcomes for the lifetime of the database. Pruning a row would allow its intent to run again.
  * RLS with no client policies keeps the table private to the trusted write API, including on Supabase
  * installations whose default privileges grant table access to browser roles.
  */

@@ -4,7 +4,12 @@ import path from "node:path";
 
 import { bigint, boolean, pgEnum, uuid, varchar } from "drizzle-orm/pg-core";
 
-import { defineSyncRegistry, defineSyncTable, type SyncTableRegistry } from "@pgxsinkit/contracts";
+import {
+  defineSyncRegistry,
+  defineSyncTable,
+  type MutationEnvelope,
+  type SyncTableRegistry,
+} from "@pgxsinkit/contracts";
 
 import {
   createSyncClient,
@@ -344,10 +349,17 @@ describe("durable-schema fingerprint fast path (slice 3)", () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (url, options) => {
       if (String(url) !== DEAD_WRITE) return new Response("forbidden", { status: 403 });
-      const request = JSON.parse(String(options?.body)) as { mutations: { mutationId: string }[] };
+      const request = JSON.parse(String(options?.body)) as { mutations: MutationEnvelope[] };
       sent.push(...request.mutations);
       return Response.json({
-        acks: request.mutations.map(({ mutationId }) => ({ mutationId, status: "acked", serverUpdatedAtUs: "2" })),
+        acks: request.mutations.map((mutation) => ({
+          tableName: mutation.tableName,
+          entityKey: mutation.entityKey,
+          mutationId: mutation.mutationId,
+          mutationSeq: mutation.mutationSeq,
+          status: "acked",
+          serverUpdatedAtUs: "2",
+        })),
       });
     }) as typeof globalThis.fetch;
     try {

@@ -105,6 +105,7 @@ describe("member-style client boot over asReadonly + defineReadProjection entrie
       registry: memberProjectionRegistry,
       createServer: (readPath) =>
         createSyncServer({
+          authorizeMutations: () => "test-fixture",
           registry: memberProjectionRegistry,
           db: serverDb.db,
           resolveAuthClaims: (): JwtClaims => ({ role: "authenticated", sub: AUTH_SUB }),
@@ -180,6 +181,7 @@ describe("client projection with a predicate-pinned composite server key", () =>
       registry: projectionKeyRowsSyncRegistry,
       createServer: (readPath) =>
         createSyncServer({
+          authorizeMutations: () => "test-fixture",
           registry: projectionKeyRowsSyncRegistry,
           db: serverDb.db,
           resolveAuthClaims: (): JwtClaims => ({ role: "authenticated", sub: OWNER_SUB }),

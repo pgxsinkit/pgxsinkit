@@ -118,7 +118,7 @@ async function visibleProjectName(db: Awaited<ReturnType<typeof createSchemaTest
 }
 
 describe("pessimistic write-unit flush (ADR-0022 C2/D)", () => {
-  it("a definitive HTTP 400 rolls back a foreground patch before another status change can use it", async () => {
+  it("an HTTP 400 without an acknowledgement preserves the unit until its outcome can be recovered", async () => {
     const rejected: MutationDetail[] = [];
     const { db, runtime } = await seededRuntime((details) => rejected.push(...details));
     try {
@@ -128,12 +128,13 @@ describe("pessimistic write-unit flush (ADR-0022 C2/D)", () => {
           new Response(JSON.stringify({ error: "Invalid authoritative write-unit payload" }), { status: 400 }),
         async () => expect(runtime.flushUnit("u-invalid")).rejects.toThrow("Invalid authoritative"),
       );
+      expect(await visibleProjectName(db)).toBe("completed");
+      expect((await readJournalRow(db))?.status).toBe("failed");
+      expect(rejected).toHaveLength(0);
+      await runtime.retryFailed();
+      await withFetch(unitFetch("rejected"), () => runtime.flushUnit("u-invalid"));
       expect(await visibleProjectName(db)).toBe("seed");
-      expect((await readJournalRow(db))?.status).toBe("rejected");
       expect(rejected).toHaveLength(1);
-      await enqueuePessimisticUpdate(runtime, "u-archive", "archived");
-      await withFetch(unitFetch("rejected"), () => runtime.flushUnit("u-archive"));
-      expect(await visibleProjectName(db)).toBe("seed");
     } finally {
       await db.close();
     }
@@ -230,37 +231,6 @@ describe("pessimistic write-unit flush (ADR-0022 C2/D)", () => {
       await withFetch(unitFetch("rejected"), () => restarted.flushUnit("u-crash"));
       expect((await readJournalRow(db))?.status).toBe("rejected");
       expect(await visibleProjectName(db)).toBe("seed");
-    } finally {
-      await db.close();
-    }
-  });
-
-  it("explicit retry repairs an older persisted HTTP 400 and rejected successor without a request", async () => {
-    const { db, runtime } = await seededRuntime();
-    const fetchMock = unitFetch("acked");
-    try {
-      await enqueuePessimisticUpdate(runtime, "u-legacy", "completed");
-      const journal = getJournalTable(projectsSyncRegistry, "projects");
-      await drizzleOver(db)
-        .update(journal)
-        .set({
-          status: "failed",
-          lastHttpStatus: 400,
-          lastError: "Invalid authoritative write-unit payload",
-          attemptCount: 1,
-        })
-        .where(eq(journal.writeUnit, "u-legacy"));
-      await enqueuePessimisticUpdate(runtime, "u-declined", "archived");
-      await withFetch(unitFetch("rejected"), () => runtime.flushUnit("u-declined"));
-      // Reproduce the complete stored state from the older client, including its stale full overlay.
-      const overlay = getOverlayTable(projectsSyncRegistry, "projects");
-      await drizzleOver(db).update(overlay).set({ name: "archived" }).where(eq(overlay.id, PROJECT_ID));
-      const reopened = createMutationRuntime({ db, registry: projectsSyncRegistry, batchWriteUrl });
-      await withFetch(fetchMock, () => reopened.retryFailed("projects"));
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(await visibleProjectName(db)).toBe("seed");
-      expect((await readJournalRow(db))?.status).toBe("rejected");
-      expect(await overlayCount(db)).toBe(0);
     } finally {
       await db.close();
     }
@@ -415,60 +385,6 @@ const seatsRegistry = defineSyncRegistry({
   }),
 });
 const seatsSchemaSql = generateLocalSchemaSql(seatsRegistry);
-
-it("retrying one table settles every member of a persisted refused unit without resending unrelated work", async () => {
-  const registry = defineSyncRegistry({ ...projectsSyncRegistry, ...seatsRegistry });
-  const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
-  const project = registry.projects.localTable;
-  const seat = registry.seats.localTable;
-  await drizzleOver(db)
-    .insert(project)
-    .values({ id: PROJECT_ID, name: "seed", createdAtUs: 1000n, updatedAtUs: 1000n });
-  await drizzleOver(db).insert(seat).values({ id: PROJECT_ID, label: "original", updatedAtUs: 1000n });
-  const runtime = createMutationRuntime({ db, registry, batchWriteUrl });
-  const fetchMock = unitFetch("acked");
-  try {
-    await runtime.batch(
-      [
-        { table: "projects", kind: "update", entityKey: { id: PROJECT_ID }, patch: { name: "declined" } },
-        { table: "seats", kind: "update", entityKey: { id: PROJECT_ID }, patch: { label: "declined" } },
-      ],
-      { id: "u-mixed", mode: "pessimistic" },
-    );
-    for (const table of ["projects", "seats"] as const) {
-      const journal = getJournalTable(registry, table);
-      await drizzleOver(db)
-        .update(journal)
-        .set({ status: "failed", lastHttpStatus: 400, lastError: "Invalid envelope", attemptCount: 1 })
-        .where(eq(journal.writeUnit, "u-mixed"));
-    }
-    await runtime.batch(
-      [{ table: "seats", kind: "update", entityKey: { id: PROJECT_ID }, patch: { label: "unconfirmed" } }],
-      { id: "u-unrelated", mode: "pessimistic" },
-    );
-    const seatsJournal = getJournalTable(registry, "seats");
-    await drizzleOver(db)
-      .update(seatsJournal)
-      .set({ status: "failed", lastHttpStatus: 503, attemptCount: 1 })
-      .where(eq(seatsJournal.writeUnit, "u-unrelated"));
-    await withFetch(fetchMock, () => runtime.retryFailed("projects"));
-    expect(fetchMock).not.toHaveBeenCalled();
-    const projectsView = getReadModelView(registry, "projects");
-    const seatsView = getReadModelView(registry, "seats");
-    expect((await drizzleOver(db).select().from(projectsView))[0]?.name).toBe("seed");
-    expect((await drizzleOver(db).select().from(seatsView))[0]?.label).toBe("unconfirmed");
-    const rows = await drizzleOver(db)
-      .select({ unit: seatsJournal.writeUnit, status: seatsJournal.status })
-      .from(seatsJournal)
-      .orderBy(asc(seatsJournal.mutationSeq));
-    expect(rows).toEqual([
-      { unit: "u-mixed", status: "rejected" },
-      { unit: "u-unrelated", status: "failed" },
-    ]);
-  } finally {
-    await db.close();
-  }
-});
 
 describe("statically-pessimistic table foreground-routes its plain writes (ADR-0022 §2)", () => {
   it("create() on a static-pessimistic table posts the write to the authoritative endpoint", async () => {

@@ -28,7 +28,13 @@ async function openReader(registry: SyncTableRegistry, cleanup: AsyncDisposableS
     env,
     registry,
     createServer: (readPath) =>
-      createSyncServer({ registry, db: db.db, resolveAuthClaims: () => ({ sub: subject }), readPath }),
+      createSyncServer({
+        authorizeMutations: () => "test-fixture",
+        registry,
+        db: db.db,
+        resolveAuthClaims: () => ({ sub: subject }),
+        readPath,
+      }),
   });
   cleanup.defer(stack.stop);
 

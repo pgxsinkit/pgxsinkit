@@ -11,6 +11,7 @@ import {
 
 import { parseDemoAuthClaimsFromRequest } from "./demo-auth";
 import { writeApiEnv } from "./env";
+import { authorizeDemoMutations } from "./mutation-authorization";
 
 const databaseUrl = writeApiEnv.DATABASE_URL;
 const circuitsEngineUrl = writeApiEnv.CIRCUITS_ENGINE_URL;
@@ -53,6 +54,7 @@ const db = drizzle({ connection: { url: databaseUrl, bigint: true }, relations }
 const server = createSyncServer({
   registry: demoMembershipSyncRegistry,
   db,
+  authorizeMutations: authorizeDemoMutations,
   resolveAuthClaims: (request) => {
     const claims = parseDemoAuthClaimsFromRequest(request);
     return claims ? { ...claims } : null;

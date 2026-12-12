@@ -16,6 +16,8 @@ describe("server facade contract", () => {
 
   beforeAll(async () => {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: projectsSyncRegistry,
       db: serverDb.db,
     });
@@ -27,6 +29,8 @@ describe("server facade contract", () => {
     }
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: projectsSyncRegistry,
       db: serverDb.db,
     });

@@ -126,8 +126,7 @@ Five rules keep a restore safe:
   backup carried unflushed writes, the restore boots **offline** so nothing flushes before you have
   inspected what came back. An explicit `syncEnabled: false` keeps any restore offline.
 - **Recovered journal is quarantined.** Every unflushed write recovered from the backup is moved to
-  `quarantined` for review. A backup may contain unconfirmed legacy writes as well as writes covered
-  by durable receipts. Each retains the delivery contract under which it was authored.
+  `quarantined` for review. A retry presents the original mutation ID and contents to recover its recorded outcome.
 - **You decide, then go online.** When there ARE quarantined writes, inspect `client.diagnostics()`, then
   for each one either discard it (`discardQuarantined`) and re-author the edit, or handle it as your app
   sees fit. Going back online is the ordinary read path resuming — reconstruct the client without

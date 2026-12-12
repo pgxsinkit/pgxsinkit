@@ -83,6 +83,8 @@ export async function startPlacementFixtureServer(opts: {
     // still needs one, because a stream token names its bearer or it names nobody revocation could reach
     // (ADR-0055). A fixed authenticated claim is the whole auth story this fixture needs.
     resolveAuthClaims: () => ({ role: "authenticated", sub: FIXTURE_SUBJECT }),
+    // This isolated fixture grants its fixed identity access to every synthetic parent/child row.
+    authorizeMutations: () => "placement-fixture",
     readPath: {
       engine: createCircuitsEngineClient({ baseUrl: opts.circuitsEngineUrl }),
       key: streamTokenKey,

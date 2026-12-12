@@ -56,6 +56,9 @@ function makeCountingDb() {
   };
 
   const tx = {
+    rollback: (): never => {
+      throw new Error("Transaction rolled back");
+    },
     execute: async () => {
       calls.push({ kind: "execute", inTx: true });
       return [];
@@ -123,6 +126,7 @@ describe("deployment profile — startup query posture (ADR-0030)", () => {
     const { db, calls } = makeCountingDb();
 
     const server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: deploymentRegistry,
       db: db as never,
       resolveAuthClaims: () => ({ sub: VALID_UUID, role: "authenticated" }),
@@ -150,6 +154,7 @@ describe("deployment profile — startup query posture (ADR-0030)", () => {
     const { db, calls } = makeCountingDb();
 
     const server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: deploymentRegistry,
       db: db as never,
       resolveAuthClaims: () => ({ sub: VALID_UUID, role: "authenticated" }),

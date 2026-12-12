@@ -55,6 +55,8 @@ describe("write-state gating (locked container + muted member) integration", () 
 
   beforeAll(async () => {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: membershipFanoutSyncRegistry,
       db: serverDb.db,
     });
@@ -65,6 +67,7 @@ describe("write-state gating (locked container + muted member) integration", () 
     }
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: membershipFanoutSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: (request) => claimsFromHeader(request),

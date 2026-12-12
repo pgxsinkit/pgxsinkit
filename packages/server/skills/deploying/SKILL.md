@@ -72,16 +72,15 @@ yields no `sub` — because a stream token with no subject would name a bearer t
 
 Re-export `mutationReceiptsSchema` and `mutationReceiptsTable` in the migration schema. Keep it private to the write
 service, retain receipts indefinitely, and recover it at the same database point as application rows.
-Configure `mutationReceipts.authorize` with current authorization for every member, including on
-replay, and a stable actor/tenant scope derived from trusted context. Forward both
-`/api/mutations/receipts/v1` and `/api/mutations/receipts/v1/unit`; preserve the response header
-`X-Pgxsinkit-Mutation-Receipts` through CORS. Enable clients after those endpoints are available.
+Configure `authorizeMutations` to check current access to every member on each dispatch and replay
+and to return a stable scope from trusted context. Forward `/api/mutations` and `/api/mutations/unit`.
+
 A custom domain applier can wrap its transaction with `applyMutationsWithReceipts` and enqueue
 external effects into a transactional outbox. [Deployment details](https://pgxsinkit.github.io/start/deploying-the-server/#durable-mutation-receipts).
 
 ## Three functions: write, control plane, edge
 
-- **write** — `createSyncServer({ registry, db, resolveAuthClaims })` **without** `readPath` registers
+- **write** — `createSyncServer({ registry, db, resolveAuthClaims, authorizeMutations })` **without** `readPath` registers
   only the mutation route; wrap with the path rewrite above.
 - **control plane** (`sync`) — `createSyncServer({ registry, resolveAuthClaims, readPath: { engine, key } })`
   serves `/sync/v1/subscribe`, `/sync/v1/refresh`, `/sync/v1/release` (a closing subscription hands its

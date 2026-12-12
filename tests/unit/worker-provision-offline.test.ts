@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, mock } from "bun:test";
 
 import { bigint, boolean, uuid, varchar } from "drizzle-orm/pg-core";
 
-import { attachSyncRegistryStorage, defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
+import {
+  attachSyncRegistryStorage,
+  defineSyncRegistry,
+  defineSyncTable,
+  type MutationEnvelope,
+} from "@pgxsinkit/contracts";
 // Protocol-tier tests for the ADR-0032 S3 bridge extensions: the pre-spawned (schemaless) store the spare
 // flow needs (`provision` → `provision-ack`, adopted by the first `attach`), the role-selected registry
 // (`config.role` → `resolveRegistry`), and the Offline toggle over the bridge (`set-online` gating the
@@ -1008,9 +1013,20 @@ describe("browser connectivity in worker mode", () => {
       const sent = Promise.withResolvers<string>();
       const fetchMock = mock(async (_input: string, init?: RequestInit) => {
         if (!network.onLine) throw new TypeError("Network connection lost");
-        const [{ mutationId }] = (JSON.parse(String(init?.body)) as { mutations: [{ mutationId: string }] }).mutations;
-        sent.resolve(mutationId);
-        return Response.json({ acks: [{ mutationId, status: "acked", serverUpdatedAtUs: "1" }] });
+        const [mutation] = (JSON.parse(String(init?.body)) as { mutations: [MutationEnvelope] }).mutations;
+        sent.resolve(mutation.mutationId);
+        return Response.json({
+          acks: [
+            {
+              tableName: mutation.tableName,
+              entityKey: mutation.entityKey,
+              mutationId: mutation.mutationId,
+              mutationSeq: mutation.mutationSeq,
+              status: "acked",
+              serverUpdatedAtUs: "1",
+            },
+          ],
+        });
       });
       const originalFetch = globalThis.fetch;
       const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");

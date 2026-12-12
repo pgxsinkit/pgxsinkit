@@ -11,6 +11,7 @@ import {
   STREAM_READ_EXPOSED_HEADERS,
 } from "@pgxsinkit/server";
 
+import { authorizeBoardMutations } from "./mutation-authorization";
 import { stripFunctionPrefix } from "./routing";
 
 export type BoardDb = PgAsyncDatabase<PgQueryResultHKT, RegistryRelations<typeof boardSyncRegistry>>;
@@ -51,6 +52,7 @@ export function createBoardWriteHandler(options: BoardWriteHandlerOptions): Fetc
     registry: boardSyncRegistry,
     db: options.db,
     resolveAuthClaims: options.resolveAuthClaims,
+    authorizeMutations: authorizeBoardMutations,
     deployment: {
       startupVerification: "deploy-time",
       operationsLog: "disabled",

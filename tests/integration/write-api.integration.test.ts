@@ -7,7 +7,6 @@ import {
   batchMutationAckSchema,
   defineSyncRegistry,
   defineSyncTable,
-  generateReceiptedMutationId,
   type MutationAck,
   type MutationEnvelope,
 } from "@pgxsinkit/contracts";
@@ -30,6 +29,7 @@ import {
   createSyncServer,
   MutationReceiptMismatchError,
   mutationReceiptsTable,
+  type MutationReceiptTransaction,
   operationsLogRegclassTarget,
   operationsLogTable,
 } from "@pgxsinkit/server";
@@ -47,6 +47,7 @@ describe("write api implementation integration", () => {
 
   beforeAll(async () => {
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: demoSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => ({
@@ -316,6 +317,7 @@ describe("write api implementation integration", () => {
     const beforeCount = await readOperationsLogRowCount(server);
 
     const disabledServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: demoSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => ({
@@ -589,7 +591,7 @@ describe("write api implementation integration", () => {
     expect(rows[0]?.name).toBe("Authoritative author");
   });
 
-  it("authoritative endpoint: a constraint violation rejects the whole unit (not a 500) and rolls it back", async () => {
+  it("authoritative endpoint: a constraint violation rejects and rolls back the whole unit", async () => {
     const authorId = "01963227-d4c7-72db-b858-f89f6af8d002";
 
     await expectResponseStatus(
@@ -607,7 +609,7 @@ describe("write api implementation integration", () => {
     );
 
     // A second create with the SAME id violates the PK — a DB-enforced invariant. The authoritative path
-    // turns the raised exception into a clean per-mutation `rejected` ack; the batch path would 500.
+    // returns a per-mutation `rejected` acknowledgement retained for subsequent deliveries.
     const dupResponse = await postAuthoritativeUnit(server, [
       buildBatchMutation({
         tableName: "authors",
@@ -714,7 +716,7 @@ describe("write api implementation integration", () => {
       buildBatchMutation({
         tableName: "authors",
         entityKey: { id: authorId },
-        mutationId: "b1000000-0000-4000-8000-000000000001",
+        mutationId: crypto.randomUUID(),
         mutationSeq: 1,
         kind: "create",
         payload: { id: authorId, name: "v0" },
@@ -729,7 +731,7 @@ describe("write api implementation integration", () => {
       buildBatchMutation({
         tableName: "authors",
         entityKey: { id: authorId },
-        mutationId: "b1000000-0000-4000-8000-000000000002",
+        mutationId: crypto.randomUUID(),
         mutationSeq: 2,
         kind: "update",
         payload: { name: "external" },
@@ -744,7 +746,7 @@ describe("write api implementation integration", () => {
       buildBatchMutation({
         tableName: "authors",
         entityKey: { id: authorId },
-        mutationId: "b1000000-0000-4000-8000-000000000003",
+        mutationId: crypto.randomUUID(),
         mutationSeq: 3,
         kind: "update",
         payload: { name: "stale-but-applied" },
@@ -765,6 +767,8 @@ describe("write api deferred FK behavior", () => {
 
   beforeAll(async () => {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: fkSyncRegistry,
       db: serverDb.db,
     });
@@ -776,6 +780,8 @@ describe("write api deferred FK behavior", () => {
     }
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: fkSyncRegistry,
       db: serverDb.db,
     });
@@ -848,6 +854,8 @@ describe("write api RLS auth context", () => {
 
   beforeAll(async () => {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: rlsSyncRegistry,
       db: serverDb.db,
     });
@@ -859,6 +867,7 @@ describe("write api RLS auth context", () => {
     }
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: rlsSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => ({
@@ -879,6 +888,7 @@ describe("write api RLS auth context", () => {
 
   it("returns 401 when claims are missing in RLS mode", async () => {
     const unauthorizedServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: rlsSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => null,
@@ -957,6 +967,8 @@ describe("write api missing governance prerequisites", () => {
 
   beforeAll(async () => {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: demoSyncRegistry,
       db: serverDb.db,
     });
@@ -968,6 +980,7 @@ describe("write api missing governance prerequisites", () => {
     }
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: demoSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: (request) => {
@@ -1023,6 +1036,8 @@ describe("write api demo auth RLS", () => {
 
   beforeAll(async () => {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: demoSyncRegistry,
       db: serverDb.db,
     });
@@ -1034,6 +1049,7 @@ describe("write api demo auth RLS", () => {
     }
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: demoSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: (request) => {
@@ -1302,6 +1318,7 @@ describe("write api tolerates a missing operations_log table", () => {
   beforeAll(async () => {
     await serverDb.db.execute(sql`DROP TABLE IF EXISTS ${operationsLogTable}`);
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: demoSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => ({ role: "authenticated", sub: DEMO_USER1_ID }),
@@ -1482,7 +1499,12 @@ describe("apply-function ACL + array columns (ADR-0054)", () => {
   }
 
   beforeAll(async () => {
-    const provisioningServer = createSyncServer({ registry: arrayPrefsRegistry, db: serverDb.db });
+    const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
+      registry: arrayPrefsRegistry,
+      db: serverDb.db,
+    });
 
     try {
       await createTablesFromSchema(provisioningServer.drizzle, { arrayPrefsTable });
@@ -1492,6 +1514,7 @@ describe("apply-function ACL + array columns (ADR-0054)", () => {
     }
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: arrayPrefsRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => ({ role: "authenticated", sub: DEMO_USER1_ID }),
@@ -1597,6 +1620,7 @@ describe("apply-function ACL + array columns (ADR-0054)", () => {
     await serverDb.db.execute(sql`CREATE SCHEMA IF NOT EXISTS ${sql.identifier(functionSchema)}`);
 
     const schemaServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry: arrayPrefsRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => ({ role: "authenticated", sub: DEMO_USER1_ID }),
@@ -1816,11 +1840,9 @@ describe("durable mutation receipts over HTTP", () => {
       registry: demoSyncRegistry,
       db: serverDb.db,
       resolveAuthClaims: () => ({ role: "authenticated", sub: subject }),
-      mutationReceipts: {
-        authorize: () => {
-          authorizationChecks += 1;
-          return accessAllowed ? "receipt-integration" : null;
-        },
+      authorizeMutations: () => {
+        authorizationChecks += 1;
+        return accessAllowed ? "receipt-integration" : null;
       },
     });
 
@@ -1843,24 +1865,44 @@ describe("durable mutation receipts over HTTP", () => {
   });
 
   const post = (mutations: MutationEnvelope[], atomic = false) =>
-    server.request(atomic ? "/api/mutations/receipts/v1/unit" : "/api/mutations/receipts/v1", {
+    server.request(atomic ? "/api/mutations/unit" : "/api/mutations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mutations }),
     });
 
-  it("refuses receipt IDs on legacy endpoints and legacy IDs on receipt endpoints", async () => {
-    for (const atomic of [false, true]) {
-      const mutation = receiptAuthorMutation();
-      const legacy = await server.request(atomic ? "/api/mutations/unit" : "/api/mutations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mutations: [mutation] }),
-      });
-      await expectResponseStatus(legacy, 409);
-      await expectResponseStatus(await post([{ ...mutation, mutationId: crypto.randomUUID() }], atomic), 409);
+  it("refuses delivery when the host omits current authorization or verified identity", async () => {
+    const incompleteConfigurations = [
+      { resolveAuthClaims: () => ({ sub: DEMO_USER1_ID }) },
+      { authorizeMutations: () => "receipt-integration" },
+    ];
+    for (const configuration of incompleteConfigurations) {
+      const incomplete = createSyncServer({ registry: demoSyncRegistry, db: serverDb.db, ...configuration });
+      try {
+        const response = await incomplete.request("/api/mutations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mutations: [receiptAuthorMutation()] }),
+        });
+        await expectResponseStatus(response, 503);
+      } finally {
+        await incomplete.stop();
+      }
     }
     expect(await server.drizzle.select().from(authorsTable)).toHaveLength(0);
+  });
+
+  it("applies ordinary UUID mutations through both canonical endpoints", async () => {
+    for (const atomic of [false, true]) {
+      const mutation = receiptAuthorMutation();
+      const first = await post([mutation], atomic);
+      await expectResponseStatus(first, 200);
+      const original = await first.json();
+      const replay = await post([mutation], atomic);
+      await expectResponseStatus(replay, 200);
+      expect(await replay.json()).toEqual(original);
+    }
+    expect(await server.drizzle.select().from(authorsTable)).toHaveLength(2);
   });
 
   it("refuses a fully retained replay while the installed apply function has drifted", async () => {
@@ -2025,6 +2067,25 @@ describe("durable receipts around consumer-defined transactional effects", () =>
     await serverDb.close();
   });
 
+  it("rejects accidental use of a database pool before executing a domain effect", async () => {
+    const mutation = receiptAuthorMutation();
+    let invoked = false;
+    await expect(
+      applyMutationsWithReceipts(
+        db as unknown as MutationReceiptTransaction,
+        {
+          scope: crypto.randomUUID(),
+          mutations: [mutation],
+        },
+        async () => {
+          invoked = true;
+          return [receiptAck(mutation)];
+        },
+      ),
+    ).rejects.toThrow(/transaction/i);
+    expect(invoked).toBe(false);
+  });
+
   it("commits a consumer effect once for concurrent duplicates and preserves the original server version", async () => {
     const mutation = receiptAuthorMutation();
     const scope = crypto.randomUUID();
@@ -2153,6 +2214,46 @@ describe("durable receipts around consumer-defined transactional effects", () =>
     await expect(apply([mutation], true)).rejects.toBeInstanceOf(MutationReceiptMismatchError);
   });
 
+  it("refuses unauthorized replay before exposing mismatches or applying a fresh sibling", async () => {
+    const retained = receiptAuthorMutation();
+    const fresh = receiptAuthorMutation();
+    const scope = crypto.randomUUID();
+    await db.transaction((tx) =>
+      applyMutationsWithReceipts(tx, { scope, mutations: [retained] }, async (pending) =>
+        pending.map((mutation) => receiptAck(mutation)),
+      ),
+    );
+    const changedRetained = { ...retained, payload: { name: "Changed after access withdrawal" } };
+    let applied = false;
+    let replayIntents: readonly MutationEnvelope[] = [];
+    await expect(
+      db.transaction((tx) =>
+        applyMutationsWithReceipts(
+          tx,
+          {
+            scope,
+            mutations: [changedRetained, fresh],
+            authorizeReplay: async (mutations) => {
+              replayIntents = mutations;
+              throw new Error("Replay access withdrawn");
+            },
+          },
+          async (pending) => {
+            applied = true;
+            await tx.insert(authorsTable).values({ id: fresh.entityKey["id"]!, name: "Fresh effect" });
+            return pending.map((mutation) => receiptAck(mutation));
+          },
+        ),
+      ),
+    ).rejects.toThrow("Replay access withdrawn");
+    expect(replayIntents).toEqual([changedRetained]);
+    expect(applied).toBe(false);
+    expect(await db.select().from(authorsTable).where(eq(authorsTable.id, fresh.entityKey["id"]!))).toHaveLength(0);
+    expect(
+      await db.select().from(mutationReceiptsTable).where(eq(mutationReceiptsTable.mutationId, fresh.mutationId)),
+    ).toHaveLength(0);
+  });
+
   it("prevents a differently cased mutation ID from repeating an effect", async () => {
     const mutation = receiptAuthorMutation();
     const scope = crypto.randomUUID();
@@ -2206,7 +2307,7 @@ function receiptAuthorMutation(): MutationEnvelope {
   return {
     tableName: "authors",
     entityKey: { id },
-    mutationId: generateReceiptedMutationId(),
+    mutationId: crypto.randomUUID(),
     mutationSeq: 1,
     kind: "create",
     payload: { id, name: "Receipt author" },

@@ -47,6 +47,7 @@ describe("restore resume (ADR-0046)", () => {
       registry: projectsSyncRegistry,
       createServer: (readPath) =>
         createSyncServer({
+          authorizeMutations: () => "test-fixture",
           registry: projectsSyncRegistry,
           db: serverDb.db,
           resolveAuthClaims: fixedTestClaims,

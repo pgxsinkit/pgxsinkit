@@ -28,8 +28,7 @@ The first published contract is intentionally narrow, and focused tests pin its 
   changed intent, revoked access, mixed batches, retained atomic-unit refusals and rolling back a
   custom applier's transaction. The custom applier's observable side effect distinguishes a recovered
   acknowledgement from a second application that happens to leave the target row looking the same.
-- Configure `batchWriteUrl` with the ordinary `/api/mutations` suffix. The engine derives the unit path
-  and the v1 receipt paths from it. An absolute deployment URL may prefix the canonical suffix
+- Configure `batchWriteUrl` with the ordinary `/api/mutations` suffix. The engine derives the atomic-unit path from it. An absolute deployment URL may prefix the canonical suffix
   (for example a Supabase Function URL), but aliases
   such as `/mutations` are rejected. Coverage: `tests/unit/pessimistic-flush.test.ts`,
   `tests/integration/client-contract.integration.test.ts`, `tests/integration/server-contract.integration.test.ts`,
@@ -54,11 +53,11 @@ The first published contract is intentionally narrow, and focused tests pin its 
   `tests/unit/plpgsql-apply.test.ts` (candidate lists + a pgwasm apply that leaves the stored value
   untouched) and `tests/unit/update-managed-field-guard.test.ts` (the three request-path guards).
 
-Foreground write refusal coverage in `pessimistic-flush.test.ts` includes structural HTTP 400 rollback,
+Foreground write refusal coverage in `pessimistic-flush.test.ts` includes retention after an unconfirmed HTTP 400,
 typed rejection after an earlier uncertain edit, preservation of later independent fields and pending
 create defaults, transient-error retention, and interrupted rollback recovery. Rejection status and the
-rebuilt overlay commit atomically. Explicit retry also repairs an older persisted failed-400 unit with
-a rejected successor, including units spanning tables, without resending it or unrelated work.
+rebuilt overlay commit atomically. The client receipt tests reopen a store after response loss and
+recover the complete atomic unit through the public client API.
 
 `mutation-quarantine.test.ts` checks that a browser-reported disconnect preserves the mutation ID
 through reconnect. A disconnect before dispatch consumes no attempt. An interrupted request after
@@ -71,8 +70,7 @@ the tab that staged the write detaches.
 The supervised retry cases in `mutation-quarantine.test.ts` compare the original and retried POST
 envelopes and keep other pending rows untouched. They also cover an uncertain response followed by
 a stale confirmation, another journal entry for the same entity, a restored quarantine and a known
-server refusal. Inspection checks the same policy without sending or updating the row and returns
-only display fields selected by the policy. `worker-bridge.test.ts` exercises both calls through a worker.
+server refusal. Inspection checks eligibility without sending or updating the row. `worker-bridge.test.ts` exercises both calls through a worker.
 
 ## Migration snapshot compatibility
 

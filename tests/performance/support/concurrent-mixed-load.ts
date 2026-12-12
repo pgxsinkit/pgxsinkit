@@ -400,6 +400,8 @@ async function runConcurrentMixedLoadScenarioSingleProcess(
 
   try {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry,
       db: serverDb.db,
     });
@@ -422,6 +424,7 @@ async function runConcurrentMixedLoadScenarioSingleProcess(
 
     readPath = await startNativeReadPath({ env, registry });
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry,
       db: serverDb.db,
       resolveAuthClaims: (request) => {
@@ -550,6 +553,8 @@ async function runConcurrentMixedLoadScenarioMultiProcess(
 
   try {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry,
       db: serverDb.db,
     });
@@ -572,6 +577,7 @@ async function runConcurrentMixedLoadScenarioMultiProcess(
 
     readPath = await startNativeReadPath({ env, registry });
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry,
       db: serverDb.db,
       resolveAuthClaims: (request) => {

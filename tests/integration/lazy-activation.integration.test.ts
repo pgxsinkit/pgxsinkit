@@ -140,7 +140,12 @@ describe("lazy on-demand activation streams rows (real engine)", () => {
   const serverDb = createServerDb(demoSyncRegistry, env.databaseUrl);
 
   beforeAll(async () => {
-    const provisioningServer = createSyncServer({ registry: demoSyncRegistry, db: serverDb.db });
+    const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
+      registry: demoSyncRegistry,
+      db: serverDb.db,
+    });
     try {
       await installPlpgsqlBatchFunction(provisioningServer.drizzle, demoSyncRegistry);
     } finally {
@@ -151,6 +156,7 @@ describe("lazy on-demand activation streams rows (real engine)", () => {
       registry: demoSyncRegistry,
       createServer: (readPath) =>
         createSyncServer({
+          authorizeMutations: () => "test-fixture",
           registry: demoSyncRegistry,
           db: serverDb.db,
           resolveAuthClaims: () => ({ role: "authenticated", sub: "179e4f33-69ec-4f39-ba26-8f10c8ac8c9d" }),

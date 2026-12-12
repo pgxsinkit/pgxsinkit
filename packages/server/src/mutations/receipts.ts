@@ -21,6 +21,12 @@ export interface MutationReceiptOptions {
   /** Atomic units retain their entire ordered membership and write-unit identity across retries. */
   atomic?: boolean;
   writeUnit?: string;
+  /**
+   * Optional current-permission check for submitted intents that already have a receipt. Called
+   * before returning their outcomes, disclosing an intent mismatch, or applying unseen siblings.
+   * Throw to abort the transaction when replay access has been withdrawn.
+   */
+  authorizeReplay?: (mutations: readonly MutationEnvelope[]) => Promise<void>;
 }
 
 export class MutationReceiptMismatchError extends Error {
@@ -37,6 +43,28 @@ interface ReceiptRow {
   mutationId: string;
   intentHash: string;
   acknowledgement: unknown;
+}
+
+function readReceiptRows(result: unknown): ReceiptRow[] {
+  let rows: unknown = result;
+  if (typeof result === "object" && result !== null && "rows" in result) rows = result.rows;
+  if (!Array.isArray(rows)) {
+    throw new Error("Mutation receipt lookup returned an unsupported query result");
+  }
+  return rows.map((row: unknown) => {
+    if (
+      typeof row !== "object" ||
+      row === null ||
+      !("mutationId" in row) ||
+      typeof row.mutationId !== "string" ||
+      !("intentHash" in row) ||
+      typeof row.intentHash !== "string" ||
+      !("acknowledgement" in row)
+    ) {
+      throw new Error("Mutation receipt lookup returned a malformed receipt row");
+    }
+    return { mutationId: row.mutationId, intentHash: row.intentHash, acknowledgement: row.acknowledgement };
+  });
 }
 
 function canonicalJson(value: unknown): string {
@@ -136,7 +164,11 @@ export async function applyMutationsWithReceipts(
         sql`, `,
       )})
   `);
-  const receipts = Array.from(result as Iterable<ReceiptRow>);
+  const receipts = readReceiptRows(result);
+  if (receipts.length > 0 && options.authorizeReplay) {
+    const retainedIds = new Set(receipts.map((receipt) => receipt.mutationId));
+    await options.authorizeReplay(options.mutations.filter((mutation) => retainedIds.has(mutation.mutationId)));
+  }
   const acknowledgements = new Map<string, MutationAck>();
   for (const receipt of receipts) {
     if (receipt.intentHash !== hashById.get(receipt.mutationId)) {

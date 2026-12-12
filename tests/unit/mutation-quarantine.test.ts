@@ -3,6 +3,7 @@ import { describe, expect, it, mock } from "bun:test";
 import { count, eq } from "drizzle-orm";
 
 import { getJournalTable } from "@pgxsinkit/client";
+import type { MutationEnvelope } from "@pgxsinkit/contracts";
 import { demoSyncRegistry } from "@pgxsinkit/schema";
 
 import { createMutationRuntime, type MutationDetail } from "../../packages/client/src/mutation";
@@ -33,14 +34,15 @@ async function createAuthorsRuntime(overrides: Partial<Parameters<typeof createM
 function rejectingFetch(httpStatus: number, conflictReason = "structural rejection") {
   return mock(async (_input: unknown, init?: { body?: unknown }) => {
     const bodyText = typeof init?.body === "string" ? init.body : null;
-    const requestBody = bodyText
-      ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string }> })
-      : { mutations: [] };
+    const requestBody = bodyText ? (JSON.parse(bodyText) as { mutations: MutationEnvelope[] }) : { mutations: [] };
 
     return new Response(
       JSON.stringify({
         acks: requestBody.mutations.map((mutation) => ({
           mutationId: mutation.mutationId,
+          tableName: mutation.tableName,
+          entityKey: mutation.entityKey,
+          mutationSeq: mutation.mutationSeq,
           // A non-acked ack carrying a 4xx httpStatus is the structural-rejection signal the failure
           // branch quarantines (ADR-0006). NOT `conflicted` — that is now the distinct stale-write
           // outcome (ADR-0015), routed to the kept-overlay terminal state, never quarantine.
@@ -229,8 +231,18 @@ describe("mutation quarantine (ADR-0006)", () => {
     const { runtime } = await createAuthorsRuntime({ onlyUnattempted: true });
     const originalFetch = globalThis.fetch;
     const conflict = mock(async (_input: unknown, init?: RequestInit) => {
-      const { mutations } = JSON.parse(String(init?.body)) as { mutations: { mutationId: string }[] };
-      return Response.json({ acks: mutations.map(({ mutationId }) => ({ mutationId, status: "conflicted" })) });
+      const { mutations } = JSON.parse(String(init?.body)) as {
+        mutations: MutationEnvelope[];
+      };
+      return Response.json({
+        acks: mutations.map(({ tableName, entityKey, mutationId, mutationSeq }) => ({
+          tableName,
+          entityKey,
+          mutationId,
+          mutationSeq,
+          status: "conflicted",
+        })),
+      });
     });
     globalThis.fetch = conflict as unknown as typeof fetch;
 
@@ -457,14 +469,9 @@ describe("mutation quarantine (ADR-0006)", () => {
 describe("supervised retry of a quarantined create", () => {
   const id = "01963227-d4c7-72db-b858-f89f6af80100";
 
-  async function setup(allow: () => boolean | { preview: Record<string, string> } = () => true) {
+  async function setup() {
     const { db, runtime } = await createAuthorsRuntime({
       maxMutationAttempts: 1,
-      allowQuarantinedMutationRetry: (candidate) =>
-        candidate.table === "authors" &&
-        candidate.kind === "create" &&
-        candidate.payload["name"] === "Original" &&
-        allow(),
     });
     const originalFetch = globalThis.fetch;
     let firstBody: string | undefined;
@@ -488,9 +495,8 @@ describe("supervised retry of a quarantined create", () => {
     };
   }
 
-  it("returns only the policy's display fields without changing the journal or sending a request", async () => {
-    let allowed = true;
-    const { runtime, request } = await setup(() => allowed && { preview: { record: "Approved display label" } });
+  it("inspects without changing the journal and refuses a stale confirmation", async () => {
+    const { db, runtime, request } = await setup();
     const ack = attributedRejectFetch([]);
     const originalFetch = globalThis.fetch;
     globalThis.fetch = ack as unknown as typeof fetch;
@@ -498,14 +504,14 @@ describe("supervised retry of a quarantined create", () => {
       expect(await runtime.inspectQuarantinedMutationRetry(request)).toEqual({
         status: "eligible",
         entityKey: { id },
-        preview: { record: "Approved display label" },
       });
       expect((await runtime.readMutationDetails("authors"))[0]).toMatchObject({
         status: "quarantined",
         attemptCount: 1,
       });
 
-      allowed = false;
+      const journal = getJournalTable(demoSyncRegistry, "authors");
+      await drizzleOver(db).update(journal).set({ attemptCount: 2 }).where(eq(journal.mutationId, request.mutationId));
       expect(await runtime.retryQuarantinedMutation(request)).toEqual({ status: "refused", reason: "not-eligible" });
       expect(ack).not.toHaveBeenCalled();
     } finally {

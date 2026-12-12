@@ -71,7 +71,12 @@ describe("demo membership sync (readonly workspaces + members + work_items) inte
   const serverDb = createServerDb(membershipFanoutSyncRegistry, env.databaseUrl);
 
   beforeAll(async () => {
-    const provisioningServer = createSyncServer({ registry: membershipFanoutSyncRegistry, db: serverDb.db });
+    const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
+      registry: membershipFanoutSyncRegistry,
+      db: serverDb.db,
+    });
     try {
       await installPlpgsqlBatchFunction(provisioningServer.drizzle, membershipFanoutSyncRegistry);
     } finally {
@@ -85,6 +90,7 @@ describe("demo membership sync (readonly workspaces + members + work_items) inte
       registry: membershipFanoutSyncRegistry,
       createServer: (readPath) =>
         createSyncServer({
+          authorizeMutations: () => "test-fixture",
           registry: membershipFanoutSyncRegistry,
           db: serverDb.db,
           resolveAuthClaims: claimsFromTestHeader,

@@ -30,17 +30,12 @@ deleted. There is no selectable backend, no strategy enum, and no per-table CRUD
 
 ### Recovering a lost acknowledgement
 
-A server can commit a write just before the connection drops. With durable mutation receipts enabled,
-retrying the original intent returns the acknowledgement recorded in that transaction, even if another
+A server can commit a write just before the connection drops. Retrying the original intent returns the acknowledgement recorded in that transaction, even if another
 actor has since edited or deleted the row. This includes the original server version. Two tabs can
 submit the same intent concurrently. The database applies its effects once.
 
-Enable the [server receipt routes](/start/deploying-the-server/#durable-mutation-receipts) first. Then
-set `mutationReceipts: "v1"` where the client mutation engine runs, on `createSyncClient` or
-`defineSyncWorker`. Keep `batchWriteUrl` pointing at the normal mutation endpoint. The engine sends
-new covered writes to `/api/mutations/receipts/v1` and atomic units to
-`/api/mutations/receipts/v1/unit`. A previously queued write keeps its original contract when you
-change the configuration.
+The client uses `POST /api/mutations` for batches and `POST /api/mutations/unit` for atomic units.
+Both record durable receipts. [Provision the ledger and configure authorization on the write server.](/start/deploying-the-server/#durable-mutation-receipts)
 
 A retry must reuse the original identity and content. Generate a new mutation ID only for a new
 intent. Ordinary batches may contain requests with a stored receipt alongside unseen requests.
@@ -151,23 +146,17 @@ Reconnection wakes convergence. If the connection drops after a request was disp
 the journal retains evidence of that attempt. Inspect the authoritative record before
 re-authoring a change whose delivery is uncertain.
 
-For a covered standalone optimistic create, update or delete, the review API can retry the original
+For a standalone optimistic create, update or delete, the review API can retry the original
 intent after an ambiguous dispatch. Eligibility requires a matching journal entry with no other
-mutation for that entity. Ordinary flush can resume an eligible covered atomic unit after restart.
+mutation for that entity. Ordinary flush can resume an eligible atomic unit after restart.
 It sends all members together and respects the retry delay. Restored or quarantined units stay under review.
 
-For legacy writes, an app can offer supervised retry for a specific create whose server handler
-is idempotent for the original entity ID and payload. Configure
-`allowQuarantinedMutationRetry` in the engine that owns the journal, including the worker
-entry when using a SharedWorker. The callback receives the saved table, entity key, operation
-and payload. Accept only the inputs covered by the server's idempotency guarantee. Return
-`true` to authorize or `{ preview: { ... } }` to authorize and select display fields for the app.
+The write server checks current authorization on each retry.
 
 Call `client.inspectQuarantinedMutationRetry({ table, mutationId, attemptCount })` to check a
-reviewed entry. Inspection makes no changes and returns only the eligible entity key and any
-selected display fields. After showing the change and getting confirmation, call
+reviewed entry. Inspection makes no changes and returns only the eligible entity key . After showing the change and getting confirmation, call
 `client.retryQuarantinedMutation({ table, mutationId, attemptCount })` with the attempt
-count the user reviewed. The engine checks the row and policy again and submits only that change.
+count the user reviewed. The engine checks the journal row again and submits only that change.
 Concurrent or stale confirmations can be refused. A lost response leaves the edit
 quarantined for review. Show success only for an acknowledged result.
 
@@ -210,15 +199,10 @@ directions:
 
 ## Foreground rejection
 
-A definitive structural 4xx response from `/api/mutations/unit` rejects the complete unit. The client
-rolls back its local changes before reporting the request error, and `onReject` receives the retained
-diagnostic entries. Typed `rejected` acknowledgements use the same rollback. If several edits share an
-entity, the client rebuilds its visible overlay from the surviving edits in one local transaction.
-Network errors, server faults and transient 4xx responses keep their unconfirmed edits for retry.
-
-For a store created by a client that recorded a definitive foreground refusal as `failed`, explicit
-`retryFailed(table)` settles that refused unit locally. It preserves diagnostics and unrelated
-unconfirmed edits, includes unit members on other tables, and sends no HTTP request for the refusal.
+A typed `rejected` acknowledgement from `/api/mutations/unit` rolls back the whole unit.
+The client rebuilds the overlay from surviving edits in the same local transaction and calls
+`onReject` with the diagnostic entries. An HTTP error without a matching acknowledgement leaves
+the outcome unconfirmed. The journal keeps every member so the unit can retry together.
 
 ## Blind pessimistic update
 

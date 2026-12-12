@@ -79,5 +79,6 @@ complete as ADRs are added.
 - [ADR-0064 — The C build's supply chain](https://github.com/pgxsinkit/pgxsinkit/blob/main/docs/adr/0064-c-build-supply-chain.md)
 - [ADR-0065 — Own the Circuits stack: one repository for the engine and the log server](https://github.com/pgxsinkit/pgxsinkit/blob/main/docs/adr/0065-own-the-circuits-stack.md)
 - [ADR-0066 — Durable receipts for mutation delivery](https://github.com/pgxsinkit/pgxsinkit/blob/main/docs/adr/0066-durable-mutation-receipts.md)
+- [ADR-0067 — Require durable receipts on the mutation routes](https://github.com/pgxsinkit/pgxsinkit/blob/main/docs/adr/0067-require-mutation-receipts.md)
 
 <!-- adr:list:end -->

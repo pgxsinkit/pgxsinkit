@@ -40,6 +40,8 @@ describe("performance: write load", () => {
       const serverDb = createServerDb(registry, env.databaseUrl);
 
       const provisioningServer = createSyncServer({
+        authorizeMutations: () => "test-fixture",
+        resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
         registry,
         db: serverDb.db,
       });
@@ -53,6 +55,7 @@ describe("performance: write load", () => {
       }
 
       const server = createSyncServer({
+        authorizeMutations: () => "test-fixture",
         registry,
         db: serverDb.db,
         resolveAuthClaims: (request) => {

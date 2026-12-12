@@ -21,7 +21,6 @@ import {
   getOmittedProjectedColumns as getOmittedProjectionColumns,
   getProjectedColumns,
   isManagedFieldGuarded,
-  isReceiptedMutationId,
   resolveServerVersionColumnName,
 } from "@pgxsinkit/contracts";
 
@@ -61,25 +60,20 @@ type RouteReadQueryClient = Pick<PgAsyncDatabase<PgQueryResultHKT, AnyRelations>
 export const batchMutationPaths = ["/api/mutations"] as const;
 /** The authoritative (pessimistic) write endpoint (ADR-0022 §3): one atomic write-unit per POST. */
 export const authoritativeMutationPaths = ["/api/mutations/unit"] as const;
-export const receiptedBatchMutationPaths = ["/api/mutations/receipts/v1"] as const;
-export const receiptedAuthoritativeMutationPaths = ["/api/mutations/receipts/v1/unit"] as const;
 
-export interface MutationReceiptAuthorizationInput {
+export interface MutationAuthorizationInput {
   request: Request;
   claims: JwtClaims;
   mutations: readonly MutationEnvelope[];
-  tx: TransactionClient;
+  tx: TransactionClient & RouteReadQueryClient;
 }
 
-export interface MutationReceiptsConfig {
-  /**
-   * Check current access to every submitted mutation, including completed ones. Return a stable
-   * tenant/authorization namespace when allowed, or null to refuse the entire request. The server
-   * additionally binds this namespace to the verified subject and issuer. Replay can succeed after
-   * the original target was deleted, so authorize the intent without requiring that row to exist.
-   */
-  authorize: (input: MutationReceiptAuthorizationInput) => string | null | Promise<string | null>;
-}
+/**
+ * Check current permission for every submitted mutation before application or receipt replay. Return
+ * a stable authorization namespace, or null to refuse. The server additionally binds receipts to the
+ * verified issuer and subject. Keep the namespace stable across ordinary role/token refreshes.
+ */
+export type MutationAuthorizer = (input: MutationAuthorizationInput) => string | null | Promise<string | null>;
 
 export function createMutationHandler<TRegistry extends SyncTableRegistry>(
   db: PgAsyncDatabase<PgQueryResultHKT, RegistryRelations<TRegistry>>,
@@ -97,16 +91,11 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
   // CALL, so one value drives both — a server that knows the fingerprint but calls the function
   // unqualified would resolve through `search_path` and, in the usual case, find nothing.
   applyFunctionSchema?: string,
-  mutationReceipts?: MutationReceiptsConfig,
+  authorizeMutations?: MutationAuthorizer,
 ): {
   batch: FetchHandler;
   authoritative: FetchHandler;
-  receiptedBatch: FetchHandler;
-  receiptedAuthoritative: FetchHandler;
 } {
-  if (mutationReceipts && !resolveAuthClaims) {
-    throw new Error("Mutation receipts require resolveAuthClaims to verify each request's subject.");
-  }
   let startupReadyPromise: Promise<void> | undefined;
 
   const applyFunctionRenderOptions: ApplyFunctionRenderOptions = {
@@ -294,440 +283,12 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
     return null;
   };
 
-  const validateReceiptLane = (mutations: readonly MutationEnvelope[], receipted: boolean): Response | null => {
-    if (mutations.some((mutation) => isReceiptedMutationId(mutation.mutationId) !== receipted)) {
+  const handleMutation = async (request: Request, atomic: boolean, timing?: RequestTiming): Promise<Response> => {
+    if (!resolveAuthClaims || !authorizeMutations) {
       return Response.json(
-        { message: "Mutation IDs must use the receipt contract of this endpoint." },
-        { status: 409 },
+        { message: "Mutation writes require resolveAuthClaims and authorizeMutations on the sync server." },
+        { status: 503 },
       );
-    }
-    return null;
-  };
-
-  const handleBatchMutation = async (request: Request, timing?: RequestTiming): Promise<Response> => {
-    await Promise.all([startupReady(), operationsLogReady]);
-
-    const requestPath = new URL(request.url).pathname;
-    let rawBody: unknown;
-
-    try {
-      rawBody = await request.json();
-    } catch (error) {
-      await logOperationSafely(db, operationsLogConfig, {
-        tableName: null,
-        operationKind: null,
-        entityKey: null,
-        payload: null,
-        status: "validation_failed",
-        errorMessage: error instanceof Error ? error.message : "Invalid JSON request body",
-        httpStatus: 400,
-        requestPath: requestPath,
-      });
-
-      return Response.json(
-        {
-          message: "Invalid batch mutation request",
-          issues: [],
-        },
-        { status: 400 },
-      );
-    }
-
-    let body: BatchMutationRequest;
-
-    try {
-      body = batchMutationRequestSchema.parse(rawBody);
-    } catch (error) {
-      await logOperationSafely(db, operationsLogConfig, {
-        tableName: null,
-        operationKind: null,
-        entityKey: null,
-        payload: rawBody,
-        status: "validation_failed",
-        errorMessage: error instanceof Error ? error.message : "Invalid batch mutation request",
-        httpStatus: 400,
-        requestPath: requestPath,
-      });
-
-      return Response.json(
-        {
-          message: "Invalid batch mutation request",
-          issues: isValidationError(error) ? error.issues : [],
-        },
-        { status: 400 },
-      );
-    }
-
-    const invalidResponse = await validateMutationsOrRespond(body.mutations, requestPath);
-    if (invalidResponse) {
-      return invalidResponse;
-    }
-
-    const receiptLaneResponse = validateReceiptLane(body.mutations, false);
-    if (receiptLaneResponse) return receiptLaneResponse;
-
-    if (timing) timing.mutations = body.mutations.length;
-
-    const acks: MutationAck[] = [];
-    let actorUserId: string | null = null;
-    const rlsAuthContextRequired = isRlsAuthContextRequired(registry);
-
-    try {
-      const txCallAt = stampPreTx(timing);
-      await db.transaction(async (tx) => {
-        stampTxOpen(timing, txCallAt);
-        const shouldApplyRlsContext = rlsAuthContextRequired;
-        let userClaims: Record<string, unknown> = {};
-
-        if (shouldApplyRlsContext) {
-          const authStart = timing ? perfNow() : 0;
-          const resolvedClaims = await resolveAuthClaims?.(request);
-          if (timing) timing.authMs = perfNow() - authStart;
-
-          if (!isPlainObject(resolvedClaims)) {
-            await logOperationSafely(db, operationsLogConfig, {
-              tableName: null,
-              operationKind: null,
-              entityKey: null,
-              payload: rawBody,
-              status: "validation_failed",
-              errorMessage: "Missing validated JWT claims for RLS-enabled tables",
-              httpStatus: 401,
-              requestPath: requestPath,
-            });
-
-            throw new UnauthorizedBatchMutationError(
-              "RLS-enabled tables require validated JWT claims in request context",
-            );
-          }
-
-          userClaims = resolvedClaims;
-          actorUserId = getUuidClaim(userClaims, "sub");
-        }
-
-        const batchRequest = sanitizeRestrictedFields(body, registry);
-        await tx.execute(sql`SET CONSTRAINTS ALL DEFERRED`);
-
-        const applyStart = timing ? perfNow() : 0;
-        const conflicts = await executePlpgsqlBatch(
-          tx as unknown as TransactionClient,
-          batchRequest,
-          requestPath,
-          false,
-          shouldApplyRlsContext,
-          userClaims,
-          expectedFingerprint,
-          applyInvocationOptions,
-        );
-        if (timing) timing.applyMs = perfNow() - applyStart;
-
-        if (shouldApplyRlsContext) {
-          await tx.execute(sql`RESET ROLE`);
-        }
-
-        const outcomes = await buildMutationAcknowledgements(tx, registry, batchRequest.mutations, conflicts);
-        await logMutationAcknowledgements(
-          tx,
-          operationsLogConfig,
-          batchRequest.mutations,
-          outcomes,
-          requestPath,
-          actorUserId,
-        );
-        acks.push(...outcomes);
-      });
-    } catch (error) {
-      if (error instanceof UnauthorizedBatchMutationError) {
-        return Response.json({ message: error.message }, { status: 401 });
-      }
-
-      const errorMessage = formatBatchExecutionError(error);
-
-      for (const mutation of body.mutations) {
-        await logOperationSafely(db, operationsLogConfig, {
-          tableName: mutation.tableName,
-          operationKind: mutation.kind,
-          entityKey: mutation.entityKey,
-          payload: mutation.payload,
-          status: "execution_failed",
-          errorMessage,
-          httpStatus: 500,
-          mutationId: mutation.mutationId,
-          mutationSeq: mutation.mutationSeq,
-          clientTimestampUs: mutation.clientTimestampUs,
-          requestPath: requestPath,
-          userId: actorUserId,
-        });
-      }
-
-      return Response.json({ message: errorMessage }, { status: 500 });
-    }
-
-    return Response.json({ acks });
-  };
-
-  // ADR-0022 §3 (mechanism c): the authoritative (pessimistic) write endpoint. One write-**unit** per POST,
-  // applied in its OWN isolated transaction, atomically — so a constraint/trigger exception becomes a clean
-  // per-mutation `rejected` ack (the whole unit rolls back, overlays auto-discard) instead of the batch
-  // path's whole-batch 500, and a stale member surfaces `conflicted` (overlays kept) without partial apply.
-  const handleAuthoritativeWrite = async (request: Request, timing?: RequestTiming): Promise<Response> => {
-    await Promise.all([startupReady(), operationsLogReady]);
-
-    const requestPath = new URL(request.url).pathname;
-    let rawBody: unknown;
-
-    try {
-      rawBody = await request.json();
-    } catch (error) {
-      await logOperationSafely(db, operationsLogConfig, {
-        tableName: null,
-        operationKind: null,
-        entityKey: null,
-        payload: null,
-        status: "validation_failed",
-        errorMessage: error instanceof Error ? error.message : "Invalid JSON request body",
-        httpStatus: 400,
-        requestPath: requestPath,
-      });
-      return Response.json({ message: "Invalid authoritative write request", issues: [] }, { status: 400 });
-    }
-
-    let body: AuthoritativeWriteRequest;
-
-    try {
-      body = authoritativeWriteRequestSchema.parse(rawBody);
-    } catch (error) {
-      await logOperationSafely(db, operationsLogConfig, {
-        tableName: null,
-        operationKind: null,
-        entityKey: null,
-        payload: rawBody,
-        status: "validation_failed",
-        errorMessage: error instanceof Error ? error.message : "Invalid authoritative write request",
-        httpStatus: 400,
-        requestPath: requestPath,
-      });
-      return Response.json(
-        {
-          message: "Invalid authoritative write request",
-          issues: isValidationError(error) ? error.issues : [],
-        },
-        { status: 400 },
-      );
-    }
-
-    const invalidResponse = await validateMutationsOrRespond(body.mutations, requestPath);
-    if (invalidResponse) {
-      return invalidResponse;
-    }
-
-    const receiptLaneResponse = validateReceiptLane(body.mutations, false);
-    if (receiptLaneResponse) return receiptLaneResponse;
-
-    if (timing) timing.mutations = body.mutations.length;
-
-    const rlsAuthContextRequired = isRlsAuthContextRequired(registry);
-    let actorUserId: string | null = null;
-    // The unit's outcome, decided inside its OWN transaction: applied (Server versions per member) or
-    // conflicted (a stale member → rolled back, overlays kept). An execution exception is handled in catch.
-    let appliedServerVersions: Map<string, string | null> | null = null;
-    let unitConflicts: MutationConflict[] | null = null;
-
-    try {
-      const txCallAt = stampPreTx(timing);
-      await db.transaction(async (tx) => {
-        stampTxOpen(timing, txCallAt);
-        const shouldApplyRlsContext = rlsAuthContextRequired;
-        let userClaims: Record<string, unknown> = {};
-
-        if (shouldApplyRlsContext) {
-          const authStart = timing ? perfNow() : 0;
-          const resolvedClaims = await resolveAuthClaims?.(request);
-          if (timing) timing.authMs = perfNow() - authStart;
-
-          if (!isPlainObject(resolvedClaims)) {
-            await logOperationSafely(db, operationsLogConfig, {
-              tableName: null,
-              operationKind: null,
-              entityKey: null,
-              payload: rawBody,
-              status: "validation_failed",
-              errorMessage: "Missing validated JWT claims for RLS-enabled tables",
-              httpStatus: 401,
-              requestPath: requestPath,
-            });
-
-            throw new UnauthorizedBatchMutationError(
-              "RLS-enabled tables require validated JWT claims in request context",
-            );
-          }
-
-          userClaims = resolvedClaims;
-          actorUserId = getUuidClaim(userClaims, "sub");
-        }
-
-        const unitRequest = sanitizeRestrictedFields(body, registry);
-        await tx.execute(sql`SET CONSTRAINTS ALL DEFERRED`);
-
-        const applyStart = timing ? perfNow() : 0;
-        const conflicts = await executePlpgsqlBatch(
-          tx as unknown as TransactionClient,
-          unitRequest,
-          requestPath,
-          false,
-          shouldApplyRlsContext,
-          userClaims,
-          expectedFingerprint,
-          applyInvocationOptions,
-        );
-        if (timing) timing.applyMs = perfNow() - applyStart;
-
-        if (shouldApplyRlsContext) {
-          await tx.execute(sql`RESET ROLE`);
-        }
-
-        if (conflicts.length > 0) {
-          // The unit is atomic — a stale member means none of it applies. Roll back; report all members as
-          // conflicted (overlays kept, re-resolve the unit) below.
-          unitConflicts = conflicts;
-          throw new UnitNotCommittedError();
-        }
-
-        // Applied cleanly. Read each member's resulting Server version INSIDE the txn, before it commits.
-        const versions = new Map<string, string | null>();
-        for (const mutation of unitRequest.mutations) {
-          const version = await readServerUpdatedAtUs(
-            tx,
-            registry[mutation.tableName as keyof TRegistry] as SyncTableEntry,
-            mutation.entityKey,
-          );
-          versions.set(mutation.mutationId, version ?? null);
-        }
-        appliedServerVersions = versions;
-      });
-    } catch (error) {
-      if (error instanceof UnauthorizedBatchMutationError) {
-        return Response.json({ message: error.message }, { status: 401 });
-      }
-
-      if (!(error instanceof UnitNotCommittedError)) {
-        // A DB-enforced invariant (capacity/quota/uniqueness constraint or trigger) declined the unit. The
-        // whole unit rolled back; surface a per-mutation `rejected` ack so the client auto-discards the
-        // unit's optimistic overlay (ADR-0022 §4). The ack carries a SANITISED reason — the raw DB error
-        // (constraint names, offending values/PII, schema, hints) stays in the operations log only.
-        const internalDetail = formatBatchExecutionError(error);
-        const publicReason = toPublicRejectionReason(error);
-        const rejectedAcks: MutationAck[] = [];
-        for (const mutation of body.mutations) {
-          await logOperationSafely(db, operationsLogConfig, {
-            tableName: mutation.tableName,
-            operationKind: mutation.kind,
-            entityKey: mutation.entityKey,
-            payload: mutation.payload,
-            status: "execution_failed",
-            errorMessage: internalDetail,
-            httpStatus: 409,
-            mutationId: mutation.mutationId,
-            mutationSeq: mutation.mutationSeq,
-            clientTimestampUs: mutation.clientTimestampUs,
-            requestPath: requestPath,
-            userId: actorUserId,
-          });
-          rejectedAcks.push({
-            tableName: mutation.tableName,
-            entityKey: mutation.entityKey,
-            mutationId: mutation.mutationId,
-            mutationSeq: mutation.mutationSeq,
-            status: "rejected",
-            rejectionReason: publicReason,
-            httpStatus: 409,
-          });
-        }
-        return Response.json({ acks: rejectedAcks });
-      }
-      // UnitNotCommittedError — `unitConflicts` is set; fall through to conflicted-ack building.
-    }
-
-    const acks: MutationAck[] = [];
-
-    if (unitConflicts) {
-      const conflictByMutationId = new Map(
-        (unitConflicts as MutationConflict[]).map((conflict) => [conflict.mutationId, conflict]),
-      );
-      for (const mutation of body.mutations) {
-        const conflict = conflictByMutationId.get(mutation.mutationId);
-        const conflictReason = conflict
-          ? conflict.currentServerVersion == null
-            ? `Update rejected by the reject-if-stale conflict policy (ADR-0015): the target row no longer ` +
-              `exists on the server (deleted by another writer after this write was authored).`
-            : `Stale write rejected by the reject-if-stale conflict policy (ADR-0015): the row's current ` +
-              `server version ${conflict.currentServerVersion} is ahead of the base ` +
-              `${mutation.baseServerVersion ?? "(unknown)"} this write was authored against.`
-          : `Atomic write-unit not committed (ADR-0022): a sibling write in the same unit was rejected as ` +
-            `stale, so this write rolled back too. Re-resolve the unit.`;
-
-        await logOperationSafely(db, operationsLogConfig, {
-          tableName: mutation.tableName,
-          operationKind: mutation.kind,
-          entityKey: mutation.entityKey,
-          payload: mutation.payload,
-          status: "conflicted",
-          errorMessage: conflictReason,
-          httpStatus: 409,
-          mutationId: mutation.mutationId,
-          mutationSeq: mutation.mutationSeq,
-          clientTimestampUs: mutation.clientTimestampUs,
-          requestPath: requestPath,
-          userId: actorUserId,
-        });
-
-        acks.push({
-          tableName: mutation.tableName,
-          entityKey: mutation.entityKey,
-          mutationId: mutation.mutationId,
-          mutationSeq: mutation.mutationSeq,
-          status: "conflicted",
-          ...(conflict?.currentServerVersion ? { serverUpdatedAtUs: conflict.currentServerVersion } : {}),
-          conflictReason,
-          httpStatus: 409,
-        });
-      }
-      return Response.json({ acks });
-    }
-
-    // Applied: ack every member, carrying the Server version each converged to.
-    const serverVersions = appliedServerVersions ?? new Map<string, string | null>();
-    for (const mutation of body.mutations) {
-      await logOperationSafely(db, operationsLogConfig, {
-        tableName: mutation.tableName,
-        operationKind: mutation.kind,
-        entityKey: mutation.entityKey,
-        payload: mutation.payload,
-        status: "succeeded",
-        httpStatus: 200,
-        mutationId: mutation.mutationId,
-        mutationSeq: mutation.mutationSeq,
-        clientTimestampUs: mutation.clientTimestampUs,
-        requestPath: requestPath,
-        userId: actorUserId,
-      });
-      const serverUpdatedAtUs = serverVersions.get(mutation.mutationId) ?? undefined;
-      acks.push({
-        tableName: mutation.tableName,
-        entityKey: mutation.entityKey,
-        mutationId: mutation.mutationId,
-        mutationSeq: mutation.mutationSeq,
-        status: "acked",
-        ...(serverUpdatedAtUs ? { serverUpdatedAtUs } : {}),
-      });
-    }
-
-    return Response.json({ acks });
-  };
-
-  const handleReceiptedWrite = async (request: Request, atomic: boolean): Promise<Response> => {
-    if (!mutationReceipts) {
-      return Response.json({ message: "Mutation receipts are not configured." }, { status: 404 });
     }
     await Promise.all([startupReady(), operationsLogReady]);
     const requestPath = new URL(request.url).pathname;
@@ -751,27 +312,29 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
     }
     const invalidResponse = await validateMutationsOrRespond(body.mutations, requestPath);
     if (invalidResponse) return invalidResponse;
-    const receiptLaneResponse = validateReceiptLane(body.mutations, true);
-    if (receiptLaneResponse) return receiptLaneResponse;
 
-    const claims = await resolveAuthClaims?.(request);
-    if (!isPlainObject(claims) || typeof claims.sub !== "string" || !claims.sub.trim()) {
-      return Response.json(
-        { message: "Mutation receipts require a validated authenticated subject." },
-        { status: 401 },
-      );
-    }
-    const actorUserId = getUuidClaim(claims, "sub");
-    const shouldApplyRlsContext = isRlsAuthContextRequired(registry);
-
+    if (timing) timing.mutations = body.mutations.length;
+    let actorUserId: string | null = null;
     try {
+      const authStart = timing ? perfNow() : 0;
+      const claims = await resolveAuthClaims(request);
+      if (timing) timing.authMs = perfNow() - authStart;
+      if (!isPlainObject(claims) || typeof claims.sub !== "string" || !claims.sub.trim()) {
+        return Response.json(
+          { message: "Mutation writes require a validated authenticated subject." },
+          { status: 401 },
+        );
+      }
+      actorUserId = getUuidClaim(claims, "sub");
+      const shouldApplyRlsContext = isRlsAuthContextRequired(registry);
+      const txCallAt = stampPreTx(timing);
       const acks = await db.transaction(async (tx) => {
-        const receiptTx = tx;
-        const namespace = await mutationReceipts.authorize({
+        stampTxOpen(timing, txCallAt);
+        const namespace = await authorizeMutations({
           request,
           claims,
           mutations: body.mutations,
-          tx: receiptTx,
+          tx,
         });
         if (typeof namespace !== "string" || !namespace.trim()) throw new ReceiptAuthorizationError();
         let appliedPending = false;
@@ -780,6 +343,7 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
           appliedPending = true;
           const sanitized = sanitizeRestrictedFields({ mutations: pending }, registry);
           await applyTx.execute(sql`SET CONSTRAINTS ALL DEFERRED`);
+          const applyStart = timing ? perfNow() : 0;
           const conflicts = await executePlpgsqlBatch(
             applyTx,
             sanitized,
@@ -790,6 +354,7 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
             expectedFingerprint,
             applyInvocationOptions,
           );
+          if (timing) timing.applyMs += perfNow() - applyStart;
           if (shouldApplyRlsContext) await applyTx.execute(sql`RESET ROLE`);
           if (atomic && conflicts.length > 0) {
             throw new ReceiptedUnitConflictError(buildReceiptConflictAcks(pending, conflicts, true));
@@ -802,7 +367,7 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
         };
 
         const outcomes = await applyMutationsWithReceipts(
-          receiptTx,
+          tx,
           {
             scope: JSON.stringify([claims["iss"] ?? null, claims.sub, namespace]),
             mutations: body.mutations,
@@ -842,7 +407,7 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
           // A replay still passes the installed function's fingerprint and EXECUTE checks. First
           // dispatches verify in their actual apply call, avoiding a second call on that path.
           await executePlpgsqlBatch(
-            receiptTx,
+            tx,
             { mutations: [] },
             requestPath,
             false,
@@ -854,15 +419,7 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
         }
         return outcomes;
       });
-      return Response.json(
-        { acks },
-        {
-          headers: {
-            "X-Pgxsinkit-Mutation-Receipts": "v1",
-            "Access-Control-Expose-Headers": "X-Pgxsinkit-Mutation-Receipts",
-          },
-        },
-      );
+      return Response.json({ acks });
     } catch (error) {
       if (error instanceof ReceiptAuthorizationError) {
         return Response.json({ message: "Current access does not permit these mutations." }, { status: 403 });
@@ -891,17 +448,20 @@ export function createMutationHandler<TRegistry extends SyncTableRegistry>(
         });
       }
       return Response.json(
-        { message: "Mutation delivery could not be confirmed. Retry the same intent." },
+        {
+          message:
+            readSqlState(error) === "PXS01"
+              ? toPublicRejectionReason(error)
+              : "Mutation delivery could not be confirmed. Retry the same intent.",
+        },
         { status: 503 },
       );
     }
   };
 
   return {
-    batch: withTiming("mutations", handleBatchMutation),
-    authoritative: withTiming("mutations", handleAuthoritativeWrite),
-    receiptedBatch: (request) => handleReceiptedWrite(request, false),
-    receiptedAuthoritative: (request) => handleReceiptedWrite(request, true),
+    batch: withTiming("mutations", (request, timing) => handleMutation(request, false, timing)),
+    authoritative: withTiming("mutations/unit", (request, timing) => handleMutation(request, true, timing)),
   };
 }
 
@@ -1139,15 +699,6 @@ function isRlsAuthContextRequired(registry: SyncTableRegistry): boolean {
       (entry.governance?.managedFields ?? []).some((field) => field.strategy === "authClaim"),
   );
 }
-
-class UnauthorizedBatchMutationError extends Error {}
-
-/**
- * Thrown inside the authoritative write's transaction to roll the whole unit back when a member is a stale
- * write (ADR-0015) — distinct from an execution exception (a capacity/constraint rejection). The handler
- * catches it and reports every member `conflicted` (overlays kept), having committed nothing.
- */
-class UnitNotCommittedError extends Error {}
 
 function getUuidClaim(claims: JwtClaims, key: string): string | null {
   const value = claims[key];

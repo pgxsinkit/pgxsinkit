@@ -4,7 +4,12 @@ import path from "node:path";
 
 import { bigint, boolean, uuid, varchar } from "drizzle-orm/pg-core";
 
-import { defineSyncRegistry, defineSyncTable, type SyncTableRegistry } from "@pgxsinkit/contracts";
+import {
+  defineSyncRegistry,
+  defineSyncTable,
+  type MutationEnvelope,
+  type SyncTableRegistry,
+} from "@pgxsinkit/contracts";
 
 import { createSyncClient, type SyncClient } from "../../packages/client/src/index";
 import { createMutationRuntime, type MutationBatchItem, type MutationDb } from "../../packages/client/src/mutation";
@@ -410,10 +415,17 @@ describe("durable recovery-required marker (slice 2)", () => {
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       const body = JSON.parse((init?.body as string) ?? "{}") as {
         writeUnit: string;
-        mutations: { mutationId: string }[];
+        mutations: MutationEnvelope[];
       };
       if (body.writeUnit === unitB) return new Promise<Response>(() => {});
-      const acks = body.mutations.map((m) => ({ mutationId: m.mutationId, status: "acked", serverUpdatedAtUs: "1" }));
+      const acks = body.mutations.map((m) => ({
+        mutationId: m.mutationId,
+        tableName: m.tableName,
+        entityKey: m.entityKey,
+        mutationSeq: m.mutationSeq,
+        status: "acked",
+        serverUpdatedAtUs: "1",
+      }));
       return new Response(JSON.stringify({ acks }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
 
@@ -484,8 +496,15 @@ describe("durable recovery-required marker (slice 2)", () => {
 
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
-      const body = JSON.parse((init?.body as string) ?? "{}") as { mutations: { mutationId: string }[] };
-      const acks = body.mutations.map((m) => ({ mutationId: m.mutationId, status: "acked", serverUpdatedAtUs: "1" }));
+      const body = JSON.parse((init?.body as string) ?? "{}") as { mutations: MutationEnvelope[] };
+      const acks = body.mutations.map((m) => ({
+        mutationId: m.mutationId,
+        tableName: m.tableName,
+        entityKey: m.entityKey,
+        mutationSeq: m.mutationSeq,
+        status: "acked",
+        serverUpdatedAtUs: "1",
+      }));
       return new Response(JSON.stringify({ acks }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
 
@@ -599,10 +618,17 @@ describe("durable recovery-required marker (slice 2)", () => {
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       const body = JSON.parse((init?.body as string) ?? "{}") as {
         writeUnit: string;
-        mutations: { mutationId: string }[];
+        mutations: MutationEnvelope[];
       };
       if (body.writeUnit === unitB) return new Promise<Response>(() => {});
-      const acks = body.mutations.map((m) => ({ mutationId: m.mutationId, status: "acked", serverUpdatedAtUs: "1" }));
+      const acks = body.mutations.map((m) => ({
+        mutationId: m.mutationId,
+        tableName: m.tableName,
+        entityKey: m.entityKey,
+        mutationSeq: m.mutationSeq,
+        status: "acked",
+        serverUpdatedAtUs: "1",
+      }));
       return new Response(JSON.stringify({ acks }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
 
@@ -699,10 +725,17 @@ describe("durable recovery-required marker (slice 2)", () => {
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       const body = JSON.parse((init?.body as string) ?? "{}") as {
         writeUnit: string;
-        mutations: { mutationId: string }[];
+        mutations: MutationEnvelope[];
       };
       if (body.writeUnit === unitA) return new Promise<Response>(() => {}); // A hangs mid-HTTP with `sending` committed
-      const acks = body.mutations.map((m) => ({ mutationId: m.mutationId, status: "acked", serverUpdatedAtUs: "1" }));
+      const acks = body.mutations.map((m) => ({
+        mutationId: m.mutationId,
+        tableName: m.tableName,
+        entityKey: m.entityKey,
+        mutationSeq: m.mutationSeq,
+        status: "acked",
+        serverUpdatedAtUs: "1",
+      }));
       return new Response(JSON.stringify({ acks }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
 

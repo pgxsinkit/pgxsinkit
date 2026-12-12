@@ -3,7 +3,7 @@ import { describe, expect, it, mock } from "bun:test";
 import { count, eq, inArray, sql } from "drizzle-orm";
 
 import { getJournalTable, getOverlayTable, getSyncStateView } from "@pgxsinkit/client";
-import { CONVERGENCE_EVENTS } from "@pgxsinkit/contracts";
+import { CONVERGENCE_EVENTS, type MutationEnvelope } from "@pgxsinkit/contracts";
 import { demoSyncRegistry } from "@pgxsinkit/schema";
 
 import { createMutationRuntime } from "../../packages/client/src/mutation";
@@ -81,13 +81,14 @@ async function readSyncState(db: PgwasmDb, id: string): Promise<SyncStateRow | n
 function ackingFetch(serverUpdatedAtUs: string) {
   return mock(async (_input: unknown, init?: { body?: unknown }) => {
     const bodyText = typeof init?.body === "string" ? init.body : null;
-    const requestBody = bodyText
-      ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string }> })
-      : { mutations: [] };
+    const requestBody = bodyText ? (JSON.parse(bodyText) as { mutations: MutationEnvelope[] }) : { mutations: [] };
 
     return new Response(
       JSON.stringify({
         acks: requestBody.mutations.map((mutation) => ({
+          tableName: mutation.tableName,
+          entityKey: mutation.entityKey,
+          mutationSeq: mutation.mutationSeq,
           mutationId: mutation.mutationId,
           status: "acked",
           httpStatus: 200,

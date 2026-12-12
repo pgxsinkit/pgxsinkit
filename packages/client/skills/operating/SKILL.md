@@ -300,8 +300,7 @@ retry after the holder settles). Ephemeral (`pg_temp`) content is never in any a
 **Restore** = `createSyncClient({ restoreFrom: backupFile, … })` (or `attachSyncClient` — the tarball rides
 the boot attach), ONLY into a store path that does not exist in EITHER idb or OPFS
 (`RestoreTargetExistsError` otherwise; the overwrite path is a deliberate `destroy()` first). Recovered
-journal rows are quarantined for inspection. Each keeps its original delivery contract, including legacy
-writes that might already have committed without a receipt. A clean-journal restore may go online immediately. Inspect
+journal rows are quarantined for inspection. A retry presents the original intent to recover its receipt. A clean-journal restore may go online immediately. Inspect
 `diagnostics()`, resolve quarantined rows via `discardQuarantined`, then reboot the persisted store normally
 (<https://pgxsinkit.github.io/concepts/export-and-restore/>).
 
@@ -353,8 +352,7 @@ retry wins. Dynamic declarations travel as the wire `storage` option on
 `attachSyncClient`/`provisionSyncWorker`; a registry-attached static declaration stays authoritative.
 Consumer docs: <https://pgxsinkit.github.io/concepts/local-store-lifecycle/>.
 
-**Durable receipts.** After [server setup](https://pgxsinkit.github.io/start/deploying-the-server/#durable-mutation-receipts), set `mutationReceipts: "v1"` on `createSyncClient` or `defineSyncWorker`.
-Keep the usual `batchWriteUrl`. Each queued intent retains its original transport, actor, ID and atomic unit across configuration changes.
+**Durable receipts.** The client uses its ordinary `batchWriteUrl` for all writes. A retry retains the original actor, mutation ID and atomic unit. [Server setup](https://pgxsinkit.github.io/start/deploying-the-server/#durable-mutation-receipts).
 
 ## Event lane: observing the Outbox (ADR-0053, ADR-0060)
 

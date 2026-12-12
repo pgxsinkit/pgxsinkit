@@ -30,9 +30,7 @@ import {
   authoritativeMutationPaths,
   batchMutationPaths,
   createMutationHandler,
-  type MutationReceiptsConfig,
-  receiptedAuthoritativeMutationPaths,
-  receiptedBatchMutationPaths,
+  type MutationAuthorizer,
   type StartupVerificationMode,
 } from "./mutations/route";
 import { ensureOperationsLogSchema } from "./operations-log/ddl";
@@ -186,8 +184,11 @@ export interface CreateSyncServerOptions<
    * name the same schema.
    */
   applyFunctionSchema?: string;
-  /** Enables versioned mutation delivery with durable, transactionally stored acknowledgements. */
-  mutationReceipts?: MutationReceiptsConfig;
+  /**
+   * Check current access to every mutation, including receipt replays, and return its stable
+   * authorization namespace. Writes fail closed when this callback or resolveAuthClaims is absent.
+   */
+  authorizeMutations?: MutationAuthorizer;
 }
 
 export interface ServerDiagnostics<TRegistry extends SyncTableRegistry> {
@@ -297,21 +298,13 @@ export function createSyncServer<
     options.logTimings ?? false,
     options.applyFunctionGrantExecuteTo ?? [],
     options.applyFunctionSchema,
-    options.mutationReceipts,
+    options.authorizeMutations,
   );
   for (const path of batchMutationPaths) {
     router.post(path, mutationHandlers.batch);
   }
   for (const path of authoritativeMutationPaths) {
     router.post(path, mutationHandlers.authoritative);
-  }
-  if (options.mutationReceipts) {
-    for (const path of receiptedBatchMutationPaths) {
-      router.post(path, mutationHandlers.receiptedBatch);
-    }
-    for (const path of receiptedAuthoritativeMutationPaths) {
-      router.post(path, mutationHandlers.receiptedAuthoritative);
-    }
   }
 
   // The Event lane's ingestion endpoint (ADR-0053 decision 3), mounted ONLY when the registry registers at
@@ -479,18 +472,8 @@ function resolveOperationsLogConfig(options?: { enabled?: boolean }): Operations
   };
 }
 
-export {
-  authoritativeMutationPaths,
-  batchMutationPaths,
-  createMutationHandler,
-  receiptedAuthoritativeMutationPaths,
-  receiptedBatchMutationPaths,
-} from "./mutations/route";
-export type {
-  MutationReceiptAuthorizationInput,
-  MutationReceiptsConfig,
-  StartupVerificationMode,
-} from "./mutations/route";
+export { authoritativeMutationPaths, batchMutationPaths, createMutationHandler } from "./mutations/route";
+export type { MutationAuthorizationInput, MutationAuthorizer, StartupVerificationMode } from "./mutations/route";
 export type { CorsConfig, CorsScope, FetchHandler, RouterErrorHandler } from "./router";
 export { FetchRouter } from "./router";
 export { buildPlpgsqlBatchFunctionDdl, expectedApplyFingerprint } from "./mutations/plpgsql-apply";

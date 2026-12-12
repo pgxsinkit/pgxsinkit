@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { bigint, uuid, varchar } from "drizzle-orm/pg-core";
 
 import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
-import { buildPlpgsqlBatchFunctionDdl, createSyncServer, expectedApplyFingerprint } from "@pgxsinkit/server";
+import {
+  buildPlpgsqlBatchFunctionDdl,
+  createSyncServer,
+  expectedApplyFingerprint,
+  mutationReceiptsSchema,
+  mutationReceiptsTable,
+} from "@pgxsinkit/server";
 
 import { createTablesFromSchema, drizzleOver } from "../support/drizzle";
 import { closeOpenTestPgwasms, createFreshTestPgwasm } from "../support/pgwasm-store";
@@ -39,11 +45,13 @@ const APPLY_FUNCTION_SCHEMA = "app_fns";
 async function createSchemaQualifiedServer(options: { applyFunctionSchema?: string }) {
   const pg = await createFreshTestPgwasm();
   const schemaItems = schemaRegistry.schema_items.table;
-  await createTablesFromSchema(pg, { schemaItems });
+  await createTablesFromSchema(pg, { schemaItems, mutationReceiptsSchema, mutationReceiptsTable });
   await pg.exec(`CREATE SCHEMA ${APPLY_FUNCTION_SCHEMA};`);
   await pg.exec(buildPlpgsqlBatchFunctionDdl(schemaRegistry, { functionSchema: APPLY_FUNCTION_SCHEMA }));
 
   const server = createSyncServer({
+    authorizeMutations: () => "test-fixture",
+    resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
     registry: schemaRegistry,
     db: drizzleOver(pg) as never,
     deployment: { startupVerification: "deploy-time", operationsLog: "disabled" },
@@ -110,7 +118,7 @@ describe("--function-schema end to end (generate flag ⇄ server option)", () =>
       body: createBatch(id, "unqualified", "8f3c2d51-4c1c-4a2f-9a25-4a4f4f3f0002"),
     });
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(503);
   });
 
   it("puts the schema in the fingerprint, so the two halves cannot disagree silently", () => {
@@ -129,6 +137,8 @@ describe("--function-schema end to end (generate flag ⇄ server option)", () =>
     // could never have been generated with.
     expect(() =>
       createSyncServer({
+        authorizeMutations: () => "test-fixture",
+        resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
         registry: schemaRegistry,
         db: {} as never,
         deployment: { startupVerification: "deploy-time", operationsLog: "disabled" },

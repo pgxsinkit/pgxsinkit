@@ -396,8 +396,7 @@ things exported are the synced tables.
 
 **Restore**:
 Booting a client on a Store backup (`restoreFrom`), into a store that does not yet exist. A restore
-with unconfirmed journal entries boots offline and quarantines them for review. A clean restore can resume online. A covered intent retains its durable receipt identity. A legacy write can
-have an ambiguous outcome after response loss. Outbox rows resume normal delivery using their event
+with unconfirmed journal entries boots offline and quarantines them for review. A clean restore can resume online. Each mutation keeps its original receipt identity across retries and restores. Outbox rows resume normal delivery using their event
 IDs. Catch-up uses the ordinary read path.
 _Avoid_: "import" — restore recreates a local store; loading a Data export into some Postgres is
 outside the client's vocabulary.

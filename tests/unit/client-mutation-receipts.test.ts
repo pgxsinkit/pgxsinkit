@@ -9,8 +9,6 @@ import { getJournalTable, getSyncedLocalTable } from "@pgxsinkit/client";
 import {
   defineSyncRegistry,
   defineSyncTable,
-  generateReceiptedMutationId,
-  isReceiptedMutationId,
   type MutationEnvelope,
   mutationEnvelopeSchema,
 } from "@pgxsinkit/contracts";
@@ -38,20 +36,17 @@ const registry = defineSyncRegistry({ records });
 const batchWriteUrl = "https://example.invalid/functions/write/api/mutations";
 const id = "01963227-d4c7-72db-b858-f89f6af80101";
 
-function acknowledgement(mutations: MutationEnvelope[], covered = true) {
-  return Response.json(
-    {
-      acks: mutations.map((mutation) => ({
-        tableName: mutation.tableName,
-        entityKey: mutation.entityKey,
-        mutationId: mutation.mutationId,
-        mutationSeq: mutation.mutationSeq,
-        status: "acked",
-        serverUpdatedAtUs: "100",
-      })),
-    },
-    { headers: covered ? { "X-Pgxsinkit-Mutation-Receipts": "v1" } : {} },
-  );
+function acknowledgement(mutations: MutationEnvelope[]) {
+  return Response.json({
+    acks: mutations.map((mutation) => ({
+      tableName: mutation.tableName,
+      entityKey: mutation.entityKey,
+      mutationId: mutation.mutationId,
+      mutationSeq: mutation.mutationSeq,
+      status: "acked",
+      serverUpdatedAtUs: "100",
+    })),
+  });
 }
 
 describe("durable mutation receipt client contract", () => {
@@ -66,11 +61,11 @@ describe("durable mutation receipt client contract", () => {
       streamBaseUrl: "https://example.invalid/streams",
       syncEnabled: false,
     };
-    let client = await createSyncClient({ ...options, mutationReceipts: "v1" });
+    let client = await createSyncClient(options);
     const originalFetch = globalThis.fetch;
     const sends: MutationEnvelope[][] = [];
     globalThis.fetch = (async (input, init) => {
-      expect(String(input)).toBe(`${batchWriteUrl}/receipts/v1/unit`);
+      expect(String(input)).toBe(`${batchWriteUrl}/unit`);
       const { mutations } = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
       sends.push(mutations);
       if (sends.length === 1) throw new TypeError("Failed to fetch");
@@ -104,10 +99,8 @@ describe("durable mutation receipt client contract", () => {
     }
   });
 
-  it("reserves valid UUIDv8 identities while preserving legacy UUID identities", () => {
-    const mutationId = generateReceiptedMutationId();
-    expect(isReceiptedMutationId(mutationId)).toBe(true);
-    expect(isReceiptedMutationId(crypto.randomUUID())).toBe(false);
+  it("uses the standard UUID mutation identity", () => {
+    const mutationId = crypto.randomUUID();
     expect(
       mutationEnvelopeSchema.safeParse({
         tableName: "records",
@@ -121,10 +114,9 @@ describe("durable mutation receipt client contract", () => {
     ).toBe(true);
   });
 
-  it("keeps each persisted intent's transport through opt-in and opt-out", async () => {
+  it("retries each persisted intent through the canonical endpoint", async () => {
     const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
-    const legacy = createMutationRuntime({ db, registry, batchWriteUrl });
-    const covered = createMutationRuntime({ db, registry, batchWriteUrl, mutationReceipts: "v1" });
+    const runtime = createMutationRuntime({ db, registry, batchWriteUrl });
     const originalFetch = globalThis.fetch;
     const sends: Array<{ url: string; mutations: MutationEnvelope[] }> = [];
     globalThis.fetch = (async (input, init) => {
@@ -134,47 +126,44 @@ describe("durable mutation receipt client contract", () => {
       return acknowledgement(mutations);
     }) as typeof fetch;
     try {
-      await legacy.create("records", { id, title: "Old queued edit" });
-      await legacy.flush();
-      await covered.retryFailed();
-      await covered.flush();
-      await covered.create("records", { id: "01963227-d4c7-72db-b858-f89f6af80102", title: "Covered queued edit" });
-      // An older configuration of the new client must retain the receipt contract encoded at enqueue.
-      await legacy.flush();
+      await runtime.create("records", { id, title: "Queued edit" });
+      await runtime.flush();
+      await runtime.retryFailed();
+      await runtime.flush();
+      await runtime.create("records", { id: "01963227-d4c7-72db-b858-f89f6af80102", title: "Another queued edit" });
+      await runtime.flush();
       expect(sends).toHaveLength(3);
       expect(sends[0]!.url).toBe(batchWriteUrl);
-      expect(sends[0]!.mutations.every((mutation) => !isReceiptedMutationId(mutation.mutationId))).toBe(true);
+      expect(sends[0]!.mutations[0]!.mutationId[14]).toBe("4");
       expect(sends[1]!.url).toBe(batchWriteUrl);
       expect(sends[1]!.mutations[0]!.mutationId).toBe(sends[0]!.mutations[0]!.mutationId);
-      expect(sends[2]!.url).toBe(`${batchWriteUrl}/receipts/v1`);
-      expect(sends[2]!.mutations.every((mutation) => isReceiptedMutationId(mutation.mutationId))).toBe(true);
-      expect((await covered.readMutationDetails()).every((mutation) => mutation.status === "acked")).toBe(true);
+      expect(sends[2]!.url).toBe(batchWriteUrl);
+      expect((await runtime.readMutationDetails()).every((mutation) => mutation.status === "acked")).toBe(true);
     } finally {
       globalThis.fetch = originalFetch;
       await db.close();
     }
   });
 
-  it("retains an unconfirmed intent when a 200 response omits the receipt contract", async () => {
+  it("retains an unconfirmed intent when a 200 response acknowledges a different sequence", async () => {
     const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
     const runtime = createMutationRuntime({
       db,
       registry,
       batchWriteUrl,
-      mutationReceipts: "v1",
       maxMutationAttempts: 1,
     });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (_input, init) => {
       const { mutations } = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
-      return acknowledgement(mutations, false);
+      return acknowledgement(mutations.map((mutation) => ({ ...mutation, mutationSeq: mutation.mutationSeq + 1 })));
     }) as typeof fetch;
     try {
       await runtime.create("records", { id, title: "Awaiting proof" });
       await runtime.flush();
       const [detail] = await runtime.readMutationDetails();
       expect(detail).toMatchObject({ status: "quarantined", lastHttpStatus: null });
-      expect(detail!.lastError).toContain("did not confirm durable mutation receipts");
+      expect(detail!.lastError).toContain("did not acknowledge the exact mutations");
       expect(
         await runtime.inspectQuarantinedMutationRetry({
           table: "records",
@@ -190,7 +179,7 @@ describe("durable mutation receipt client contract", () => {
 
   it("pins an absent first-dispatch base through crash recovery and a later streamed version", async () => {
     const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
-    const runtime = createMutationRuntime({ db, registry, batchWriteUrl, mutationReceipts: "v1" });
+    const runtime = createMutationRuntime({ db, registry, batchWriteUrl });
     const originalFetch = globalThis.fetch;
     const sends: MutationEnvelope[][] = [];
     globalThis.fetch = (async (_input, init) => {
@@ -212,7 +201,6 @@ describe("durable mutation receipt client contract", () => {
         db,
         registry,
         batchWriteUrl,
-        mutationReceipts: "v1",
         getAuthToken: async () => {
           canceled.abortInFlight();
           return undefined;
@@ -230,9 +218,9 @@ describe("durable mutation receipt client contract", () => {
     }
   });
 
-  it.each([404, 409])("preserves a covered unit through an unsigned HTTP %s and explicit retry", async (httpStatus) => {
+  it.each([404, 409])("preserves an atomic unit through HTTP %s and explicit retry", async (httpStatus) => {
     const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
-    const runtime = createMutationRuntime({ db, registry, batchWriteUrl, mutationReceipts: "v1" });
+    const runtime = createMutationRuntime({ db, registry, batchWriteUrl });
     const originalFetch = globalThis.fetch;
     const sends: MutationEnvelope[][] = [];
     globalThis.fetch = (async (_input, init) => {
@@ -281,51 +269,47 @@ describe("durable mutation receipt client contract", () => {
     }
   });
 
-  it.each(["update", "delete"] as const)(
-    "offers supervised retry of a covered %s after an ambiguous 503",
-    async (kind) => {
-      const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
-      const runtime = createMutationRuntime({
-        db,
-        registry,
-        batchWriteUrl,
-        mutationReceipts: "v1",
-        maxMutationAttempts: 1,
-      });
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = (async () => new Response("Upstream unavailable", { status: 503 })) as unknown as typeof fetch;
-      try {
-        await drizzleOver(db)
-          .insert(getSyncedLocalTable(registry, "records"))
-          .values({ id, title: "Original", updatedAtUs: 1n });
-        if (kind === "update") await runtime.update("records", { id }, { title: "Offline correction" });
-        else await runtime.delete("records", { id });
-        await runtime.flush();
-        const [detail] = await runtime.readMutationDetails();
-        const request = {
-          table: "records" as const,
-          mutationId: detail!.mutationId,
-          attemptCount: detail!.attemptCount,
-        };
-        expect(await runtime.inspectQuarantinedMutationRetry(request)).toMatchObject({ status: "eligible" });
-        globalThis.fetch = (async (input, init) => {
-          expect(String(input)).toBe(`${batchWriteUrl}/receipts/v1`);
-          const { mutations } = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
-          expect(mutations[0]!.kind).toBe(kind);
-          return acknowledgement(mutations);
-        }) as typeof fetch;
-        expect(await runtime.retryQuarantinedMutation(request)).toEqual({ status: "acked" });
-        const [settled] = await drizzleOver(db)
-          .select({ status: getJournalTable(registry, "records").status })
-          .from(getJournalTable(registry, "records"))
-          .where(eq(getJournalTable(registry, "records").mutationId, request.mutationId));
-        expect(settled?.status).toBe("acked");
-      } finally {
-        globalThis.fetch = originalFetch;
-        await db.close();
-      }
-    },
-  );
+  it.each(["update", "delete"] as const)("offers supervised retry of a %s after an ambiguous 503", async (kind) => {
+    const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
+    const runtime = createMutationRuntime({
+      db,
+      registry,
+      batchWriteUrl,
+      maxMutationAttempts: 1,
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("Upstream unavailable", { status: 503 })) as unknown as typeof fetch;
+    try {
+      await drizzleOver(db)
+        .insert(getSyncedLocalTable(registry, "records"))
+        .values({ id, title: "Original", updatedAtUs: 1n });
+      if (kind === "update") await runtime.update("records", { id }, { title: "Offline correction" });
+      else await runtime.delete("records", { id });
+      await runtime.flush();
+      const [detail] = await runtime.readMutationDetails();
+      const request = {
+        table: "records" as const,
+        mutationId: detail!.mutationId,
+        attemptCount: detail!.attemptCount,
+      };
+      expect(await runtime.inspectQuarantinedMutationRetry(request)).toMatchObject({ status: "eligible" });
+      globalThis.fetch = (async (input, init) => {
+        expect(String(input)).toBe(batchWriteUrl);
+        const { mutations } = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
+        expect(mutations[0]!.kind).toBe(kind);
+        return acknowledgement(mutations);
+      }) as typeof fetch;
+      expect(await runtime.retryQuarantinedMutation(request)).toEqual({ status: "acked" });
+      const [settled] = await drizzleOver(db)
+        .select({ status: getJournalTable(registry, "records").status })
+        .from(getJournalTable(registry, "records"))
+        .where(eq(getJournalTable(registry, "records").mutationId, request.mutationId));
+      expect(settled?.status).toBe("acked");
+    } finally {
+      globalThis.fetch = originalFetch;
+      await db.close();
+    }
+  });
 
   it("rolls back interrupted local unit settlement and retries the original complete unit", async () => {
     const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
@@ -340,11 +324,11 @@ describe("durable mutation receipt client contract", () => {
         return db.exec(statement);
       },
     };
-    const runtime = createMutationRuntime({ db: interruptedDb, registry, batchWriteUrl, mutationReceipts: "v1" });
+    const runtime = createMutationRuntime({ db: interruptedDb, registry, batchWriteUrl });
     const originalFetch = globalThis.fetch;
     const sends: MutationEnvelope[][] = [];
     globalThis.fetch = (async (input, init) => {
-      expect(String(input)).toBe(`${batchWriteUrl}/receipts/v1/unit`);
+      expect(String(input)).toBe(`${batchWriteUrl}/unit`);
       const { mutations } = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
       sends.push(mutations);
       return acknowledgement(mutations);
@@ -374,7 +358,7 @@ describe("durable mutation receipt client contract", () => {
     }
   });
 
-  it("keeps a concurrent enqueue outside a covered settlement that rolls back", async () => {
+  it("keeps a concurrent enqueue outside an atomic settlement that rolls back", async () => {
     const db = await createSchemaTestPgwasm(generateLocalSchemaSql(registry));
     let settlementEntered!: () => void;
     const entered = new Promise<void>((resolve) => {
@@ -392,10 +376,10 @@ describe("durable mutation receipt client contract", () => {
           await operation(tx);
           settlementEntered();
           await released;
-          throw new Error("Interrupted covered settlement");
+          throw new Error("Interrupted atomic settlement");
         }),
     };
-    const runtime = createMutationRuntime({ db: interruptedDb, registry, batchWriteUrl, mutationReceipts: "v1" });
+    const runtime = createMutationRuntime({ db: interruptedDb, registry, batchWriteUrl });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (_input, init) => {
       const { mutations } = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
@@ -408,7 +392,7 @@ describe("durable mutation receipt client contract", () => {
         mode: "pessimistic",
       });
       const settling = runtime.flushUnit(unitId);
-      const rejected = expect(settling).rejects.toThrow("Interrupted covered settlement");
+      const rejected = expect(settling).rejects.toThrow("Interrupted atomic settlement");
       await entered;
       const concurrentId = "01963227-d4c7-72db-b858-f89f6af80103";
       const concurrent = runtime.create("records", { id: concurrentId, title: "Independent intent" });

@@ -4,7 +4,7 @@ import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import { bigint, boolean, type PgColumn, text, uuid, varchar } from "drizzle-orm/pg-core";
 
 import { getJournalTable, getOverlayTable } from "@pgxsinkit/client";
-import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
+import { defineSyncRegistry, defineSyncTable, type MutationEnvelope } from "@pgxsinkit/contracts";
 import { buildSyntheticRegistry, demoSyncRegistry } from "@pgxsinkit/schema";
 
 import {
@@ -1214,28 +1214,20 @@ describe("overlay state helpers", () => {
     });
 
     const originalFetch = globalThis.fetch;
-    const fetchMock = mock(async (input) => {
-      const bodyText =
-        typeof input === "string"
-          ? null
-          : input instanceof URL
-            ? null
-            : typeof input.text === "function"
-              ? await input.text()
-              : null;
-      const requestBody = bodyText ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string }> }) : null;
-      const mutationId = requestBody?.mutations[0]?.mutationId ?? "missing-mutation-id";
+    const fetchMock = mock(async (_input, init) => {
+      const requestBody = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
 
       return new Response(
         JSON.stringify({
-          acks: [
-            {
-              mutationId,
-              status: "acked",
-              httpStatus: 200,
-              serverUpdatedAtUs: "100",
-            },
-          ],
+          acks: requestBody.mutations.map((mutation) => ({
+            mutationId: mutation.mutationId,
+            tableName: mutation.tableName,
+            entityKey: mutation.entityKey,
+            mutationSeq: mutation.mutationSeq,
+            status: "acked",
+            httpStatus: 200,
+            serverUpdatedAtUs: "100",
+          })),
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
@@ -1279,30 +1271,22 @@ describe("overlay state helpers", () => {
     const fetchRelease = new Promise<void>((resolve) => {
       resolveFetch = resolve;
     });
-    const fetchMock = mock(async (input) => {
-      const bodyText =
-        typeof input === "string"
-          ? null
-          : input instanceof URL
-            ? null
-            : typeof input.text === "function"
-              ? await input.text()
-              : null;
-      const requestBody = bodyText ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string }> }) : null;
-      const mutationId = requestBody?.mutations[0]?.mutationId ?? "missing-mutation-id";
+    const fetchMock = mock(async (_input, init) => {
+      const requestBody = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
 
       await fetchRelease;
 
       return new Response(
         JSON.stringify({
-          acks: [
-            {
-              mutationId,
-              status: "acked",
-              httpStatus: 200,
-              serverUpdatedAtUs: "100",
-            },
-          ],
+          acks: requestBody.mutations.map((mutation) => ({
+            mutationId: mutation.mutationId,
+            tableName: mutation.tableName,
+            entityKey: mutation.entityKey,
+            mutationSeq: mutation.mutationSeq,
+            status: "acked",
+            httpStatus: 200,
+            serverUpdatedAtUs: "100",
+          })),
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
@@ -1340,13 +1324,14 @@ describe("overlay state helpers", () => {
     const originalFetch = globalThis.fetch;
     const fetchMock = mock(async (_input, init) => {
       const bodyText = typeof init?.body === "string" ? init.body : null;
-      const requestBody = bodyText
-        ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string }> })
-        : { mutations: [] };
+      const requestBody = bodyText ? (JSON.parse(bodyText) as { mutations: MutationEnvelope[] }) : { mutations: [] };
 
       return new Response(
         JSON.stringify({
           acks: requestBody.mutations.map((mutation) => ({
+            tableName: mutation.tableName,
+            entityKey: mutation.entityKey,
+            mutationSeq: mutation.mutationSeq,
             mutationId: mutation.mutationId,
             status: "acked",
             httpStatus: 200,
@@ -1392,13 +1377,14 @@ describe("overlay state helpers", () => {
     const originalFetch = globalThis.fetch;
     const fetchMock = mock(async (_input, init) => {
       const bodyText = typeof init?.body === "string" ? init.body : null;
-      const requestBody = bodyText
-        ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string }> })
-        : { mutations: [] };
+      const requestBody = bodyText ? (JSON.parse(bodyText) as { mutations: MutationEnvelope[] }) : { mutations: [] };
 
       return new Response(
         JSON.stringify({
           acks: requestBody.mutations.map((mutation) => ({
+            tableName: mutation.tableName,
+            entityKey: mutation.entityKey,
+            mutationSeq: mutation.mutationSeq,
             mutationId: mutation.mutationId,
             status: "acked",
             httpStatus: 200,
@@ -1463,13 +1449,14 @@ describe("overlay state helpers", () => {
     const originalFetch = globalThis.fetch;
     const fetchMock = mock(async (_input, init) => {
       const bodyText = typeof init?.body === "string" ? init.body : null;
-      const requestBody = bodyText
-        ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string }> })
-        : { mutations: [] };
+      const requestBody = bodyText ? (JSON.parse(bodyText) as { mutations: MutationEnvelope[] }) : { mutations: [] };
 
       return new Response(
         JSON.stringify({
           acks: requestBody.mutations.map((mutation) => ({
+            tableName: mutation.tableName,
+            entityKey: mutation.entityKey,
+            mutationSeq: mutation.mutationSeq,
             mutationId: mutation.mutationId,
             status: "acked",
             httpStatus: 200,
@@ -1511,37 +1498,18 @@ describe("overlay state helpers", () => {
 
     const originalFetch = globalThis.fetch;
     const fetchMock = mock(async (_input, init) => {
-      const bodyText = typeof init?.body === "string" ? init.body : null;
-      const requestBody = bodyText
-        ? (JSON.parse(bodyText) as { mutations: Array<{ mutationId: string; entityKey: { id: string } }> })
-        : { mutations: [] };
-      const [firstMutation, secondMutation] = requestBody.mutations;
-
-      return new Response(
-        JSON.stringify({
-          acks: [
-            {
-              tableName: "authors",
-              entityKey: firstMutation?.entityKey ?? { id: "missing" },
-              mutationId: firstMutation?.mutationId ?? "01963227-d4c7-72db-b858-f89f6af8f970",
-              mutationSeq: 1,
-              status: "acked",
-              serverUpdatedAtUs: "100",
-              httpStatus: 200,
-            },
-            {
-              tableName: "authors",
-              entityKey: secondMutation?.entityKey ?? { id: "missing" },
-              mutationId: secondMutation?.mutationId ?? "01963227-d4c7-72db-b858-f89f6af8f971",
-              mutationSeq: 1,
-              status: "conflicted",
-              conflictReason: "duplicate name",
-              httpStatus: 409,
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      const { mutations } = JSON.parse(String(init?.body)) as { mutations: MutationEnvelope[] };
+      return Response.json({
+        acks: mutations.map(({ tableName, entityKey, mutationId, mutationSeq }) => ({
+          tableName,
+          entityKey,
+          mutationId,
+          mutationSeq,
+          ...(entityKey["id"] === "01963227-d4c7-72db-b858-f89f6af8f970"
+            ? { status: "acked", serverUpdatedAtUs: "100", httpStatus: 200 }
+            : { status: "conflicted", conflictReason: "duplicate name", httpStatus: 409 }),
+        })),
+      });
     });
 
     globalThis.fetch = fetchMock as unknown as typeof fetch;

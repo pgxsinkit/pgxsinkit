@@ -91,9 +91,7 @@ import {
   type MutationBatchItem,
   type MutationDetail,
   type MutationKind,
-  type QuarantinedMutationRetryCandidate,
   type QuarantinedMutationRetryInspection,
-  type QuarantinedMutationRetryPolicy,
   type QuarantinedMutationRetryRequest,
   type QuarantinedMutationRetryResult,
   type WriteUnit,
@@ -1092,8 +1090,6 @@ export interface CreateSyncClientOptions<TRegistry extends SyncTableRegistry> {
    */
   streamBaseUrl: string;
   batchWriteUrl: string;
-  /** Cover newly authored mutations with durable server receipts v1. Requires receipt-enabled write routes. */
-  mutationReceipts?: "v1";
   getAuthToken?: () => Promise<string | undefined>;
   /**
    * Static headers added to **every** read-shape and write request, alongside the per-request
@@ -1228,9 +1224,8 @@ export interface CreateSyncClientOptions<TRegistry extends SyncTableRegistry> {
    *   quarantined rows, then a subsequent NORMAL boot of the (now-persisted) store brings sync online.
    *   `loadDataDir` happens exactly once, on this restore boot. An explicit `syncEnabled: false` keeps it offline.
    * - **Journal quarantined.** Every non-terminal recovered row (`pending`/`sending`/`failed`) is moved to
-   *   `quarantined` — every recovered intent requires review, including receipt-covered intents. Eligible
-   *   covered standalone writes can use `retryQuarantinedMutation`; legacy creates require an explicit
-   *   idempotent-create policy. Other rows can be discarded and re-authored after review. When this pass
+   *   `quarantined` — every recovered intent requires review. Restored rows can be discarded and re-authored
+   *   after a deliberate recovery decision. When this pass
    *   quarantines nothing, the restore comes online (above).
    *
    * Mutually exclusive with {@link pgwasmInstance} AND {@link precreatedPgwasm} — restore owns the store's
@@ -1259,8 +1254,6 @@ export interface CreateSyncClientOptions<TRegistry extends SyncTableRegistry> {
    * (ADR-0005 congestion policy). Defaults to the library's built-in cap.
    */
   maxMutationAttempts?: number;
-  /** Explicitly authorize retry for standalone creates whose server operation is idempotent by entity and payload. */
-  allowQuarantinedMutationRetry?: QuarantinedMutationRetryPolicy<SyncTableName<TRegistry>>;
   /**
    * Invoked when mutations are quarantined (permanently rejected by the server, terminal). The library
    * surfaces them here rather than silently dropping or retry-looping (ADR-0006). Surface, then either
@@ -1675,7 +1668,7 @@ export interface SyncClient<TRegistry extends SyncTableRegistry> {
   flush: (table?: SyncTableName<TRegistry>) => Promise<void>;
   reconcile: (table?: SyncTableName<TRegistry>) => Promise<void>;
   retryFailed: (table?: SyncTableName<TRegistry>) => Promise<void>;
-  /** Review current eligibility and optional app-selected display fields without changing or sending the row. */
+  /** Review current eligibility and entity identity without changing or sending the row. */
   inspectQuarantinedMutationRetry: (
     request: QuarantinedMutationRetryRequest<SyncTableName<TRegistry>>,
   ) => Promise<QuarantinedMutationRetryInspection>;
@@ -1997,9 +1990,7 @@ export type {
   MutationDiagnostics,
   MutationKind,
   MutationSummary,
-  QuarantinedMutationRetryCandidate,
   QuarantinedMutationRetryInspection,
-  QuarantinedMutationRetryPolicy,
   QuarantinedMutationRetryRequest,
   QuarantinedMutationRetryResult,
 };
@@ -2255,9 +2246,8 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
 
   // Restore boots start offline and DEFER the sync-enable decision until AFTER journal recovery (ADR-0046,
   // refining ADR-0035 decision 6): a restore comes online iff recovery found NOTHING to quarantine — an empty
-  // recovered journal, the guaranteed-clean server-built bootstrap-artifact case — and stays offline (today's
-  // behaviour) when recovered mutations were quarantined, because a replayed write is unsafe without a dedupe
-  // ledger. The decision is taken in the restore recovery block below (it needs the quarantine count) and
+  // recovered journal, the guaranteed-clean server-built bootstrap-artifact case — and stays offline for review
+  // when recovery quarantines mutations. The recovery block below checks the quarantine count and
   // honours an explicit `syncEnabled: false`. A normal boot resolves its final value here, up front.
   let syncEnabled = restoreBoot ? false : (options.syncEnabled ?? true);
   // Which read transport this boot uses. Resolved once, up front, and REFUSED when the answer is
@@ -2886,7 +2876,6 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     db: pgwasm,
     registry: options.registry,
     batchWriteUrl: options.batchWriteUrl,
-    ...(options.mutationReceipts ? { mutationReceipts: options.mutationReceipts } : {}),
     // pgxsinkit owns the local schema (and the `pgxsinkit_local_meta` marker table) unless the caller
     // supplied their own pgwasm — then the marker is never touched and recovery runs unconditionally.
     ownsMetaTable: !options.pgwasmInstance,
@@ -2894,9 +2883,6 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     ...(options.getAuthToken ? { getAuthToken: options.getAuthToken } : {}),
     ...(writePathHeaders ? { requestHeaders: writePathHeaders } : {}),
     ...(options.maxMutationAttempts != null ? { maxMutationAttempts: options.maxMutationAttempts } : {}),
-    ...(!restoreBoot && options.allowQuarantinedMutationRetry
-      ? { allowQuarantinedMutationRetry: options.allowQuarantinedMutationRetry }
-      : {}),
     ...(options.onQuarantine ? { onQuarantine: options.onQuarantine } : {}),
     ...(options.onConflict ? { onConflict: options.onConflict } : {}),
     ...(options.onReject ? { onReject: options.onReject } : {}),

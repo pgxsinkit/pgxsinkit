@@ -49,7 +49,7 @@ import {
   executePlpgsqlBatch,
   expectedApplyFingerprint,
 } from "../packages/server/src/mutations/plpgsql-apply";
-import type { TransactionClient } from "../packages/server/src/mutations/types";
+import { applyMutationsWithReceipts } from "../packages/server/src/mutations/receipts";
 import {
   PERF_LAB_CIRCUITS_ENGINE_URL,
   PERF_LAB_DATABASE_URL,
@@ -269,35 +269,56 @@ app.post("/api/mutations", async (context) => {
   try {
     const acks = await adminDb.transaction(async (tx) => {
       await tx.execute(sql.raw(`SET LOCAL search_path TO ${quoteIdent(currentRegistry.schemaName)}, public`));
-      await tx.execute(sql`SET CONSTRAINTS ALL DEFERRED`);
-      await executePlpgsqlBatch(
-        tx as unknown as TransactionClient,
-        sanitizedBatch,
-        context.req.path,
-        false,
-        true,
-        { ...claims },
-        // ADR-0030: the installed apply function verifies itself against this fingerprint in-body.
-        expectedApplyFingerprint(currentRegistry.registry, { functionSchema: currentRegistry.schemaName }),
-        { functionSchema: currentRegistry.schemaName },
-      );
-
-      const responseAcks: MutationAck[] = [];
-
-      for (const mutation of sanitizedBatch.mutations) {
+      for (const mutation of body.mutations) {
         const entry = currentRegistry.registry[mutation.tableName] as SyncTableEntry;
-        const serverUpdatedAtUs = await readServerUpdatedAtUs(tx, entry, mutation.entityKey);
-
-        responseAcks.push({
-          tableName: mutation.tableName,
-          entityKey: mutation.entityKey,
-          mutationId: mutation.mutationId,
-          mutationSeq: mutation.mutationSeq,
-          status: "acked",
-          ...(serverUpdatedAtUs ? { serverUpdatedAtUs } : {}),
-        });
+        const columns = getColumns(entry.table as AnyPgTable);
+        const [existing] = await tx
+          .select({ ownerId: columns["ownerId"]! })
+          .from(entry.table as AnyPgTable)
+          .where(eq(columns["id"]!, mutation.entityKey["id"]))
+          .limit(1);
+        if (existing && existing.ownerId !== claims.sub && !claims.app_metadata.roles.includes("admin")) {
+          throw new Error("Current ownership does not permit this mutation.");
+        }
       }
-
+      let appliedPending = false;
+      const apply = async (batch: BatchMutationRequest) => {
+        await tx.execute(sql`SET CONSTRAINTS ALL DEFERRED`);
+        await executePlpgsqlBatch(
+          tx,
+          batch,
+          context.req.path,
+          false,
+          true,
+          { ...claims },
+          expectedApplyFingerprint(currentRegistry.registry, { functionSchema: currentRegistry.schemaName }),
+          { functionSchema: currentRegistry.schemaName },
+        );
+      };
+      const responseAcks = await applyMutationsWithReceipts(
+        tx,
+        { scope: JSON.stringify(["perf-lab", currentRegistry.schemaName, claims.sub]), mutations: body.mutations },
+        async (pending) => {
+          appliedPending = true;
+          const batch = sanitizeManagedFields({ mutations: pending }, currentRegistry.registry);
+          await apply(batch);
+          const outcomes: MutationAck[] = [];
+          for (const mutation of batch.mutations) {
+            const entry = currentRegistry.registry[mutation.tableName] as SyncTableEntry;
+            const serverUpdatedAtUs = await readServerUpdatedAtUs(tx, entry, mutation.entityKey);
+            outcomes.push({
+              tableName: mutation.tableName,
+              entityKey: mutation.entityKey,
+              mutationId: mutation.mutationId,
+              mutationSeq: mutation.mutationSeq,
+              status: "acked",
+              ...(serverUpdatedAtUs ? { serverUpdatedAtUs } : {}),
+            });
+          }
+          return outcomes;
+        },
+      );
+      if (!appliedPending) await apply({ mutations: [] });
       return responseAcks;
     });
 

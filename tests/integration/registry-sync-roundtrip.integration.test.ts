@@ -83,6 +83,8 @@ describe("circuits -> pgwasm sync integration", () => {
 
   beforeAll(async () => {
     const provisioningServer = createSyncServer({
+      authorizeMutations: () => "test-fixture",
+      resolveAuthClaims: () => ({ sub: "00000000-0000-4000-8000-000000000001", role: "authenticated" }),
       registry: demoSyncRegistry,
       db: serverDb.db,
     });
@@ -98,6 +100,7 @@ describe("circuits -> pgwasm sync integration", () => {
       registry: demoSyncRegistry,
       createServer: (readPath) =>
         createSyncServer({
+          authorizeMutations: () => "test-fixture",
           registry: demoSyncRegistry,
           db: serverDb.db,
           resolveAuthClaims: () => ({

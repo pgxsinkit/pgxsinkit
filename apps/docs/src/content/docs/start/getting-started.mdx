@@ -207,7 +207,7 @@ the three only when the app lists them.
      --project-dir ./db --config drizzle.config.ts
    ```
 
-3. **Create the server** and serve its `fetch`. All writes go through `POST /api/mutations`; adding
+3. **Create the server** and serve its `fetch`. Include the receipt schema and table in your Drizzle migration and provide your application’s current write authorization check. [Set up durable mutation receipts](/start/deploying-the-server/#durable-mutation-receipts). Ordinary batches use `POST /api/mutations` and atomic units use `POST /api/mutations/unit`. Adding
    `readPath` also mounts the read path's **control plane** — `/sync/v1/subscribe`, `/sync/v1/refresh`,
    `/sync/v1/barrier` — beside it, in the same app.
 
@@ -218,6 +218,7 @@ the three only when the app lists them.
    const server = createSyncServer({
      registry,
      db, // your Drizzle database
+     authorizeMutations, // check current access to each submitted mutation, including on replay
      resolveAuthClaims: async (_request) => {
        // verify the request's JWT and return its claims, or null — never a claims object with no `sub`
        return null;

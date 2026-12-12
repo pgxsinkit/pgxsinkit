@@ -1,12 +1,12 @@
 # 0022 — Durable receipts for mutation retries
 
-Status: promoted → [ADR 0066](../adr/0066-durable-mutation-receipts.md)
+Status: implemented under [ADR 0066](../adr/0066-durable-mutation-receipts.md) and [ADR 0067](../adr/0067-require-mutation-receipts.md)
 
 Priority: high
 
 Opened: 2026-12-10
 
-A write can commit and its HTTP acknowledgement can be lost. On the legacy write routes the client keeps the mutation ID, but the server cannot generally answer whether it applied that ID. After exhausting its retry budget the client can quarantine a valid edit. Reapplying an earlier update can overwrite a subsequent edit or repeat a domain side effect. This affects routine offline use and limits what a generic **Retry** button can safely offer.
+A write can commit and its HTTP acknowledgement can be lost. In the reported incident the client retained the mutation ID, but the server could not determine whether it had applied the write. After exhausting its retry budget the client can quarantine a valid edit. Reapplying an earlier update can overwrite a subsequent edit or repeat a domain side effect. This affects routine offline use and limits what a generic **Retry** button can safely offer.
 
 ## Production incident
 

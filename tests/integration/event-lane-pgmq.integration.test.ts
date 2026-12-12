@@ -83,6 +83,7 @@ describe("event lane over pgmq", () => {
     await applyMigration(serverDb.db, renderEventLaneMigration(registry));
 
     server = createSyncServer({
+      authorizeMutations: () => "test-fixture",
       registry,
       db: serverDb.db,
       resolveAuthClaims: () => ({ sub: SUB, role: "authenticated" }),
