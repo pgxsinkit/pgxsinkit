@@ -28,6 +28,9 @@ The first published contract is intentionally narrow, and focused tests pin its 
   changed intent, revoked access, mixed batches, retained atomic-unit refusals and rolling back a
   custom applier's transaction. The custom applier's observable side effect distinguishes a recovered
   acknowledgement from a second application that happens to leave the target row looking the same.
+- The Board smoke suite verifies HTTP 403 for a cross-team issue update and a member's attempt to
+  rename a visible team. Both leave the row and version unchanged and create no receipt. A separate
+  transaction with the member's GoTrue claims checks the underlying PostgreSQL policies directly.
 - Configure `batchWriteUrl` with the ordinary `/api/mutations` suffix. The engine derives the atomic-unit path from it. An absolute deployment URL may prefix the canonical suffix
   (for example a Supabase Function URL), but aliases
   such as `/mutations` are rejected. Coverage: `tests/unit/pessimistic-flush.test.ts`,

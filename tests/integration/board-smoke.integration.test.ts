@@ -14,10 +14,12 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
+import { decodeJwt } from "jose";
 
 import { boardSyncRegistry, issueTable, teamTable } from "@pgxsinkit/board-schema";
 import { readShapeStream, STREAM_START } from "@pgxsinkit/client";
+import { mutationReceiptsTable } from "@pgxsinkit/server";
 import { createServerDb } from "@pgxsinkit/test-utils";
 
 const GATEWAY_URL = process.env["BOARD_GATEWAY_URL"] ?? "http://localhost:54331";
@@ -249,12 +251,9 @@ interface MutationInput {
   baseServerVersion?: string | null;
 }
 
-// Apply one mutation through the board-write edge function as a given identity. The apply runs under
-// that identity's claims, so RLS governs whether the write lands — exactly as it would for the real
-// client. A WITH CHECK violation aborts the batch (non-200); an UPDATE whose USING clause excludes the
-// row matches zero rows and acks as a silent no-op (the data is simply untouched).
-async function applyMutation(token: string, mutation: MutationInput): Promise<MutationAck> {
-  const response = await fetch(`${GATEWAY_URL}/functions/v1/board-write/api/mutations`, {
+// The Board authorizer can refuse a request before receipt lookup or database apply.
+function postMutation(token: string, mutation: MutationInput, mutationId: string): Promise<Response> {
+  return fetch(`${GATEWAY_URL}/functions/v1/board-write/api/mutations`, {
     method: "POST",
     headers: { apikey: PUBLISHABLE_KEY, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -262,7 +261,7 @@ async function applyMutation(token: string, mutation: MutationInput): Promise<Mu
         {
           tableName: mutation.tableName,
           entityKey: mutation.entityKey,
-          mutationId: crypto.randomUUID(),
+          mutationId,
           mutationSeq: 1,
           kind: mutation.kind,
           payload: mutation.payload ?? {},
@@ -272,20 +271,36 @@ async function applyMutation(token: string, mutation: MutationInput): Promise<Mu
       ],
     }),
   });
+}
+
+async function expectForbidden(token: string, mutation: MutationInput): Promise<void> {
+  const mutationId = crypto.randomUUID();
+  const response = await postMutation(token, mutation, mutationId);
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ message: "Current access does not permit these mutations." });
+  const receipts = await db
+    .select({ id: mutationReceiptsTable.mutationId })
+    .from(mutationReceiptsTable)
+    .where(eq(mutationReceiptsTable.mutationId, mutationId));
+  expect(receipts).toHaveLength(0);
+}
+
+async function applyMutation(token: string, mutation: MutationInput): Promise<MutationAck> {
+  const response = await postMutation(token, mutation, crypto.randomUUID());
   if (!response.ok) {
     throw new Error(`board-write failed (${response.status}): ${await response.text()}`);
   }
   return ((await response.json()) as { acks: MutationAck[] }).acks[0]!;
 }
 
-function boardWriteStatus(token: string, issue: IssueRow, next: string): Promise<MutationAck> {
-  return applyMutation(token, {
+function changeIssueStatus(issue: IssueRow, next: string): MutationInput {
+  return {
     tableName: "issue",
     entityKey: { id: issue.id },
     kind: "update",
     payload: { status: next },
     baseServerVersion: String(issue.updatedAtUs),
-  });
+  };
 }
 
 const otherStatus = (status: string): "todo" | "done" => (status === "done" ? "todo" : "done");
@@ -332,7 +347,7 @@ describe("board demo smoke (real edge stack: GoTrue → Envoy → edge functions
     expect(issue).toBeDefined();
     const next = otherStatus(issue!.status);
 
-    const ack = await boardWriteStatus(aliceToken, issue!, next);
+    const ack = await applyMutation(aliceToken, changeIssueStatus(issue!, next));
     expect(ack.status).toBe("acked");
     expect(BigInt(ack.serverUpdatedAtUs ?? "0")).toBeGreaterThan(issue!.updatedAtUs);
 
@@ -341,7 +356,7 @@ describe("board demo smoke (real edge stack: GoTrue → Envoy → edge functions
     expect(after!.updatedAtUs).toBeGreaterThan(issue!.updatedAtUs);
   });
 
-  it("rejects a cross-team write under RLS without mutating the row", async () => {
+  it("refuses a cross-team write before apply without changing the issue or recording a receipt", async () => {
     const [issue] = await db
       .select(issueColumns)
       .from(issueTable)
@@ -350,14 +365,34 @@ describe("board demo smoke (real edge stack: GoTrue → Envoy → edge functions
       .limit(1);
     expect(issue).toBeDefined();
 
-    // Alice cannot even see this row; an attacker who knows its id still cannot write it — the apply
-    // runs as `authenticated` with Alice's claims, so the row is invisible and the write conflicts.
-    const ack = await boardWriteStatus(aliceToken, issue!, otherStatus(issue!.status));
-    expect(ack.status).toBe("conflicted");
+    await expectForbidden(aliceToken, changeIssueStatus(issue!, otherStatus(issue!.status)));
 
     const [after] = await db.select(issueColumns).from(issueTable).where(eq(issueTable.id, issue!.id));
     expect(after!.status).toBe(issue!.status);
     expect(after!.updatedAtUs).toBe(issue!.updatedAtUs);
+  });
+
+  it("independently enforces cross-team isolation and admin-only team updates in Postgres", async () => {
+    // Use the fixture's GoTrue claims directly to test the database policies behind the HTTP gate.
+    await db.transaction(async (tx) => {
+      // Session settings have no Drizzle builder. Both settings expire at the transaction boundary.
+      await tx.execute(sql`select set_config('request.jwt.claims', ${JSON.stringify(decodeJwt(aliceToken))}, true)`);
+      await tx.execute(sql`set local role authenticated`);
+      const readable = await tx.select({ id: teamTable.id }).from(teamTable).where(eq(teamTable.id, GROWTH));
+      expect(readable).toEqual([{ id: GROWTH }]);
+      const issues = await tx
+        .update(issueTable)
+        .set({ status: "done" })
+        .where(eq(issueTable.teamId, DESIGN))
+        .returning({ id: issueTable.id });
+      expect(issues).toHaveLength(0);
+      const teams = await tx
+        .update(teamTable)
+        .set({ name: "Member Was Here" })
+        .where(eq(teamTable.id, GROWTH))
+        .returning({ id: teamTable.id });
+      expect(teams).toHaveLength(0);
+    });
   });
 
   // pgxsinkit ADR-0025 — per-client mode projection, proven at the write path. `team` is `readwrite` in
@@ -389,16 +424,11 @@ describe("board demo smoke (real edge stack: GoTrue → Envoy → edge functions
       expect(platform?.["name"]).toBe(renamed);
     });
 
-    it("does not let a Member change a Team, even with a hand-forged write (RLS backstop)", async () => {
-      // The Member client has no `team` write handle at all (the ADR-0025 UX guarantee), so it could
-      // never issue this. We forge it anyway to prove the server is the real backstop: `team_update` is
-      // Admin-only, so the UPDATE's USING clause excludes the row, it matches zero rows, and the data is
-      // untouched. Alice *can* read Growth (she's a member), so this is the visible-but-not-writable case
-      // — distinct from the cross-team issue write above, which she cannot even see.
+    it("refuses a member's attempt to rename a team they can read", async () => {
       const [before] = await db.select(teamColumns).from(teamTable).where(eq(teamTable.id, GROWTH));
       expect(before).toBeDefined();
 
-      await applyMutation(aliceToken, {
+      await expectForbidden(aliceToken, {
         tableName: "team",
         entityKey: { id: GROWTH },
         kind: "update",

@@ -19,9 +19,8 @@ This is **not** a one-command "push". It is: do the one-time manual setup below,
 `board.cloud.env`, then `bun run board:cloud:deploy`. Project creation is a manual console action that
 cannot be scripted from this repo.
 
-> The local stack proves everything the cloud path depends on (`bun run test:integration:board`, 8/8 —
-> new-API-key flow, ES256/JWKS verification, the read/write topology). What only your cloud accounts can
-> prove is the managed endpoints themselves; that is what this runbook drives.
+> Run `bun run test:integration:board` locally to verify the new API keys, ES256/JWKS verification,
+> read and write paths, and access controls. This runbook checks the managed endpoints in your cloud accounts.
 
 ## Prerequisites
 
