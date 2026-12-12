@@ -2917,12 +2917,9 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     );
   };
 
-  // Activation buffer (ADR-0041): a read (`ensureSynced`) OR a write (`onOrdinaryEnqueue`) can reference a
-  // lazy group after `localReadReady` but BEFORE `sync` is wired (the Option B window). With a null `sync` the
-  // seams cannot start a group, so BOTH feed this one buffer; the tail replays it once sync is wired, so the
-  // activation is never LOST across the staged split (ADR-0039 semantics preserved). Null once replayed (or on
-  // a tail failure — see the tail's rejection handler).
-  let pendingActivations: Set<string> | null = new Set();
+  // Only ordinary writes need a buffer during staged boot. A pending read already
+  // retains its own keys while waiting for syncWired.
+  let pendingWriteActivations: Set<string> | null = new Set();
 
   // Boot recovery (ADR-0005) driven by the durable recovery marker (slice 2), PLUS the restore quarantine
   // (ADR-0035 decision 6, gated on `restoreBoot` inside `runBootRecovery`). Hoisted so the restore path runs
@@ -2990,9 +2987,8 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
   // stop; and `stop`/`destroy` await `bootSettled` before teardown so the tail can never exec against a
   // closing pgwasm.
   let disposed = false;
-  // Resolves the moment `sync` is wired (and the activation buffer replayed); rejects if the boot is disposed
-  // or the tail fails before wiring — so a read seam awaiting it in the pre-wire window unblocks rather than
-  // hanging. On a sync-DISABLED boot it resolves at tail end (reads short-circuit before awaiting it anyway).
+  // Resolves when sync is wired or teardown releases pending reads. A failed tail rejects it.
+  // Group activation and catch-up are independent of this gate.
   let resolveSyncWired!: () => void;
   let rejectSyncWired!: (error: unknown) => void;
   const syncWired = new Promise<void>((resolve, reject) => {
@@ -3126,16 +3122,12 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
       resolveReady();
     }
 
-    // ADR-0039/0041: replay every activation (read via `ensureSynced` AND write via `onOrdinaryEnqueue`)
-    // buffered while `sync` was still null. Now `sync` is wired, re-issuing them through `ensureSynced` starts
-    // the referenced groups — the activation is preserved, never lost across the split. Awaited so the groups
-    // are STARTED before `syncWired` resolves (a `ensureSynced`/`prepareQuery` awaiter then sees them active).
-    const buffered = pendingActivations;
-    pendingActivations = null;
-    if (sync != null && buffered && buffered.size > 0) {
-      await ensureSynced([...buffered] as SyncTableName<TRegistry>[]);
-    }
-    // Sync is wired (or disabled and boot complete): unblock any read seam that parked on `syncWired`.
+    // Replay writes through the same non-blocking path as ordinary enqueue. Awaiting a
+    // combined activation here would hold every warm read (and bootSettled) behind the
+    // first cold group still waiting for a network subscription.
+    const buffered = pendingWriteActivations;
+    pendingWriteActivations = null;
+    if (sync != null && buffered?.size) activateOrdinaryWriteTables?.([...buffered]);
     resolveSyncWired();
   };
 
@@ -3274,14 +3266,9 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
   const ensureSynced: SyncClient<TRegistry>["ensureSynced"] = async (keys) => {
     if (resettingReadCache) throw new ReadCacheResetRefusedError("live-reads");
     if (keys.length === 0) return;
-    // Sync PENDING (ADR-0041 Option B window): `sync` is not yet wired but the boot IS syncing. Record the
-    // keys in the shared buffer AND await `syncWired` — the tail replays the buffer and STARTS the groups
-    // before resolving `syncWired`, so on return the relations are genuinely active (the tripwire passes).
-    // Distinct from sync DISABLED, which falls through to the trivially-active local-only path below.
-    if (sync == null && isSyncPending()) {
-      if (pendingActivations != null) for (const key of keys) pendingActivations.add(key);
-      await syncWired;
-    }
+    // During staged boot each read waits for the runtime, then activates only its own groups.
+    // A promoted group can answer offline even if a sibling read needs a first subscription.
+    if (isSyncPending()) await syncWired;
     const activeSync = sync;
     // Sync disabled → local-only (or the client was disposed before wiring): every relation is trivially
     // "synced" — reads hit whatever is local, so there is nothing to start.
@@ -3310,7 +3297,7 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     // (the tail replays them once sync is up) so the activation is never lost — this seam is fire-and-forget
     // (`onOrdinaryEnqueue` has a sync signature), so it cannot await `syncWired` the way `ensureSynced` does.
     if (sync == null) {
-      if (pendingActivations != null) for (const table of tables) pendingActivations.add(table);
+      if (pendingWriteActivations != null) for (const table of tables) pendingWriteActivations.add(table);
       return;
     }
     const lazyTables = tables.filter((table) => lazyGuardIndex.lazyKeys.has(table)) as SyncTableName<TRegistry>[];
@@ -4174,17 +4161,17 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
       resolveBootSettled();
       // Belt-and-braces: if a `disposed` bail returned before the replay, drop the buffer so it cannot leak or
       // keep collecting (steady-state activations go straight through `ensureSynced` once `sync` is wired).
-      pendingActivations = null;
+      pendingWriteActivations = null;
       resolveSyncWired();
     },
     (error: unknown) => {
       syncDebug("boot write/sync tail failed after localReadReady", { error });
       // SHOULD-FIX 4: the tail failed at/before sync start, so buffered activations can never be replayed —
       // null the buffer (bounded, no unbounded growth) and name the loss on the debug rail.
-      if (pendingActivations != null && pendingActivations.size > 0) {
-        syncDebug("boot tail failure dropped buffered activations", { tables: [...pendingActivations] });
+      if (pendingWriteActivations != null && pendingWriteActivations.size > 0) {
+        syncDebug("boot tail failure dropped buffered activations", { tables: [...pendingWriteActivations] });
       }
-      pendingActivations = null;
+      pendingWriteActivations = null;
       // NIT 8: surface a signal beyond the stage rejections — move the runtime to `degraded` so a consumer
       // watching `status`/`onStatusChange` sees the boot failed, not just an awaiter of a stage promise.
       status.phase = "degraded";

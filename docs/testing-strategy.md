@@ -19,6 +19,13 @@ Unit tests must stay fast and deterministic. They cover:
 - local mutation journaling semantics, including atomic client-side batch enqueue and per-entity sequencing
 - explicit edge cases such as blank titles or invalid UUIDs
 
+### Independent reads during staged boot
+
+`tests/unit/staged-boot-readiness.test.ts` holds a first-time subscription open while a previously
+activated persistent group is ready locally. Both reads start before the sync runtime is wired.
+The warm read and boot must finish independently while the cold read still waits for its group.
+Ordinary writes made in that window still activate their lazy groups after startup.
+
 ### 0.2.0 contract boundaries
 
 The first published contract is intentionally narrow, and focused tests pin its public boundaries:

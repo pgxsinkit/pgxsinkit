@@ -60,6 +60,7 @@ const flush = async () => {
 const order: string[] = [];
 let recoveryGate: Deferred;
 let syncGate: Deferred;
+let coldStart: { entered: Deferred; release: Deferred } | undefined;
 let restoreRecovery = false;
 let syncUnsubscribed = false;
 const ensureGroupStartedCalls: string[] = [];
@@ -94,6 +95,10 @@ const startCircuitsSyncMock = mock(async () => {
     tables: {},
     ensureGroupStarted: async (groupKey: string) => {
       ensureGroupStartedCalls.push(groupKey);
+      if (groupKey === "secret-shape" && coldStart) {
+        coldStart.entered.resolve();
+        await coldStart.release.promise;
+      }
       startedTables.add(groupKey.replace(/-shape$/, ""));
     },
     stopGroup: () => undefined,
@@ -216,6 +221,7 @@ describe("ADR-0041 staged boot readiness (stage 1) — in-process core", () => {
     startedTables.clear();
     recoveryGate = deferred();
     syncGate = deferred();
+    coldStart = undefined;
     restoreRecovery = false;
     syncUnsubscribed = false;
     capturedOnOrdinaryEnqueue = undefined;
@@ -331,12 +337,60 @@ describe("ADR-0041 staged boot readiness (stage 1) — in-process core", () => {
     // Sync is not wired yet, so nothing has been activated — the activation is queued, not lost.
     expect(ensureGroupStartedCalls).toEqual([]);
 
-    // Wire sync → the buffered activation replays and starts the lazy group's stream.
-    syncGate.resolve();
-    await client.bootSettled;
-    await flush();
-    expect(ensureGroupStartedCalls).toEqual(["secret-shape"]);
-    await client.stop();
+    // Replay must start the stream without making boot wait for the network.
+    coldStart = { entered: deferred(), release: deferred() };
+    let bootDone = false;
+    void client.bootSettled.then(() => {
+      bootDone = true;
+    });
+    try {
+      syncGate.resolve();
+      await coldStart.entered.promise;
+      await flush();
+      expect(ensureGroupStartedCalls).toEqual(["secret-shape"]);
+      expect(bootDone).toBe(true);
+    } finally {
+      coldStart.release.resolve();
+      await client.bootSettled;
+      await client.stop();
+    }
+  });
+
+  it("does not gate a promoted read or boot on an unrelated cold activation during startup", async () => {
+    const registry = stagedRegistry();
+    const client = await makeClient("staged-offline-promoted", {
+      registry: { ...registry, board: { ...registry["board"], subscription: "lazy" } },
+    });
+    recoveryGate.resolve();
+    await client.writeReady;
+    coldStart = { entered: deferred(), release: deferred() };
+    // Model a previously activated durable group alongside a first-time subscription.
+    startedTables.add("board");
+    const cold = client.ensureSynced(["secret"]);
+    let coldDone = false;
+    void cold.then(() => {
+      coldDone = true;
+    });
+    let warmDone = false;
+    const warm = client.ensureSynced(["board"]).then(() => {
+      warmDone = true;
+    });
+    let bootDone = false;
+    void client.bootSettled.then(() => {
+      bootDone = true;
+    });
+    try {
+      syncGate.resolve();
+      await coldStart.entered.promise;
+      await flush();
+      expect(warmDone).toBe(true);
+      expect(bootDone).toBe(true);
+      expect(coldDone).toBe(false);
+    } finally {
+      coldStart.release.resolve();
+      await Promise.all([warm, cold, client.bootSettled]);
+      await client.stop();
+    }
   });
 
   it("BLOCKER 2: stop() at localReadReady quiesces the tail — no sync stream is started after stop", async () => {
