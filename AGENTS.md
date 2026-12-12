@@ -47,6 +47,29 @@ agent guide, `~/.claude/CLAUDE.md`; full rationale in
   A `port-*` branch publishes neither `dev` nor `latest`. The public npm mirror is a
   separate, human-gated step on your machine: `bun run release:npm <tag>`.
 
+## Paired development
+
+Work only on `develop` in the primary checkouts on zub and mac002. Keep one writer per
+checkout. No agent branches, merges or merge commits. Only Anton publishes from zub and
+fast-forwards `main`. Keep signing keys and publishing credentials on zub.
+
+Stage only the intended changes on the machine doing the work. Leave no other source
+changes in that checkout. Run the following from **zub**, choosing the checkout to finalise.
+An agent on mac002 reports its staged changes and proposed message to the zub coordinator.
+
+```sh
+bun /home/anton/conf/bin/finalize.ts pgxsinkit status
+bun /home/anton/conf/bin/finalize.ts pgxsinkit commit mac002 -m 'Commit message'
+bun /home/anton/conf/bin/finalize.ts pgxsinkit sync zub
+```
+
+Both `commit` and `sync` accept `zub` or `mac002` as the target. Use the coordinated commit
+for paired work. It checks the other tip under a shared lock, brings in completed commits,
+and runs the normal validation hook once. Skip a separate final validation before it.
+Resolve conflicts on the target, review and stage the result, then retry the same command.
+Use sync alone to catch up without committing. Stop on divergence or an uncertain outcome.
+See `/home/anton/conf/docs/design/paired-development.md` on zub for recovery.
+
 # Project Constraints & Rules
 
 ## Build System
