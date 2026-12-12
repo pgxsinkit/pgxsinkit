@@ -34,16 +34,15 @@ export type MutationStatus = "pending" | "sending" | "acked" | "failed" | "quara
  * - `sending     -> pending`      recoverSending re-queues an in-flight row on startup.
  * - `pending     -> quarantined`  a RESTORE boot quarantines every non-terminal row recovered from a
  *   backup (ADR-0035 decision 6). A `pending` row is normally only ever claimed (`-> sending`), but a
- *   store restored from a backup must NOT auto-flush anything it recovered — the write path has no
- *   `mutationId` dedupe ledger, so replaying a recovered `pending`/`sending`/`failed` mutation is unsafe
- *   (silent last-write-wins reverts, create PK collisions). Restore is therefore the ONE producer of this
+ *   store restored from a backup requires review of every recovered intent. Legacy mutations have no
+ *   durable receipt coverage, while eligible covered mutations support supervised retry. Restore is the ONE producer of this
  *   edge; ordinary boots never move a `pending` row straight to `quarantined`.
  * - `failed      -> pending`      retryFailed re-queues a failed row.
  * - `failed      -> quarantined`  the hard max-attempts cap is reached; stop retrying (also the restore
  *   quarantine of a recovered `failed` row, ADR-0035 decision 6 — the edge already existed).
  * - `failed      -> rejected`     explicit retry repairs a persisted definitive pessimistic refusal
  *   recorded as retryable by an older client. The unit rolls back locally without another request.
- * The app-controlled supervised retry leaves its authorized create quarantined during the request.
+ * The app-controlled supervised retry leaves its eligible standalone mutation quarantined during the request.
  * A definitive acknowledgement or conflict can settle that exact row directly. Ordinary convergence
  * still treats quarantine as terminal and never claims a quarantined row.
  */

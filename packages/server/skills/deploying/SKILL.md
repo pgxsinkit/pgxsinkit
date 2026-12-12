@@ -68,6 +68,17 @@ directly after verifying. The applier reads `role` to switch the RLS actor; the 
 and not as a per-subscription refusal. The control plane enforces this — it 401s when `resolveAuthClaims`
 yields no `sub` — because a stream token with no subject would name a bearer that no revocation reaches.
 
+## Receipt-enabled writes
+
+Re-export `mutationReceiptsSchema` and `mutationReceiptsTable` in the migration schema. Keep it private to the write
+service, retain receipts indefinitely, and recover it at the same database point as application rows.
+Configure `mutationReceipts.authorize` with current authorization for every member, including on
+replay, and a stable actor/tenant scope derived from trusted context. Forward both
+`/api/mutations/receipts/v1` and `/api/mutations/receipts/v1/unit`; preserve the response header
+`X-Pgxsinkit-Mutation-Receipts` through CORS. Enable clients after those endpoints are available.
+A custom domain applier can wrap its transaction with `applyMutationsWithReceipts` and enqueue
+external effects into a transactional outbox. [Deployment details](https://pgxsinkit.github.io/start/deploying-the-server/#durable-mutation-receipts).
+
 ## Three functions: write, control plane, edge
 
 - **write** — `createSyncServer({ registry, db, resolveAuthClaims })` **without** `readPath` registers

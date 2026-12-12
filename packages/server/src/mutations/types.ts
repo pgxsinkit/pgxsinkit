@@ -1,3 +1,5 @@
+import type { SQLWrapper } from "drizzle-orm";
+
 export interface TransactionClient {
-  execute: (query: unknown) => Promise<unknown>;
+  execute: (query: string | SQLWrapper<unknown>) => Promise<unknown>;
 }

@@ -23,8 +23,14 @@ Unit tests must stay fast and deterministic. They cover:
 
 The first published contract is intentionally narrow, and focused tests pin its public boundaries:
 
-- Writes use `batchWriteUrl`; the routed endpoints are `/api/mutations` and `/api/mutations/unit` only. An
-  absolute deployment URL may prefix that canonical suffix (for example a Supabase Function URL), but aliases
+- Mutation receipt coverage uses the real PostgreSQL write API integration lane. Cases include losing a
+  response after commit, restarting the API, a later row update or deletion, concurrent deliveries,
+  changed intent, revoked access, mixed batches, retained atomic-unit refusals and rolling back a
+  custom applier's transaction. The custom applier's observable side effect distinguishes a recovered
+  acknowledgement from a second application that happens to leave the target row looking the same.
+- Configure `batchWriteUrl` with the ordinary `/api/mutations` suffix. The engine derives the unit path
+  and the v1 receipt paths from it. An absolute deployment URL may prefix the canonical suffix
+  (for example a Supabase Function URL), but aliases
   such as `/mutations` are rejected. Coverage: `tests/unit/pessimistic-flush.test.ts`,
   `tests/integration/client-contract.integration.test.ts`, `tests/integration/server-contract.integration.test.ts`,
   and `tests/integration/board-smoke.integration.test.ts`.

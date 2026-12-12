@@ -7,7 +7,11 @@ export default defineConfig({
   dialect: "postgresql",
   // The registry's synced tables, plus the Event lane's server-side archive (event-archive.ts) — a plain
   // table the consumer runner writes, never a sync entry, so it lives beside the schema rather than in it.
-  schema: ["./packages/board-schema/src/schema.ts", "./packages/board-schema/src/event-archive.ts"],
+  schema: [
+    "./packages/board-schema/src/schema.ts",
+    "./packages/board-schema/src/event-archive.ts",
+    "./packages/server/src/mutations/receipt-schema.ts",
+  ],
   out: "./infra/board-drizzle",
   dbCredentials: {
     // Matches the board compose stack (infra/compose/board-compose.yml): the `postgres` role on host

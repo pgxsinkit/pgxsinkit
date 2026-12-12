@@ -1092,6 +1092,8 @@ export interface CreateSyncClientOptions<TRegistry extends SyncTableRegistry> {
    */
   streamBaseUrl: string;
   batchWriteUrl: string;
+  /** Cover newly authored mutations with durable server receipts v1. Requires receipt-enabled write routes. */
+  mutationReceipts?: "v1";
   getAuthToken?: () => Promise<string | undefined>;
   /**
    * Static headers added to **every** read-shape and write request, alongside the per-request
@@ -1226,9 +1228,10 @@ export interface CreateSyncClientOptions<TRegistry extends SyncTableRegistry> {
    *   quarantined rows, then a subsequent NORMAL boot of the (now-persisted) store brings sync online.
    *   `loadDataDir` happens exactly once, on this restore boot. An explicit `syncEnabled: false` keeps it offline.
    * - **Journal quarantined.** Every non-terminal recovered row (`pending`/`sending`/`failed`) is moved to
-   *   `quarantined` — nothing recovered from a backup auto-flushes (the write path has no `mutationId` dedupe
-   *   ledger, so replay is unsafe on last-write-wins tables). Release (`retryFailed`) or discard
-   *   (`discardQuarantined`) them explicitly. When this pass quarantines nothing, the restore comes online (above).
+   *   `quarantined` — every recovered intent requires review, including receipt-covered intents. Eligible
+   *   covered standalone writes can use `retryQuarantinedMutation`; legacy creates require an explicit
+   *   idempotent-create policy. Other rows can be discarded and re-authored after review. When this pass
+   *   quarantines nothing, the restore comes online (above).
    *
    * Mutually exclusive with {@link pgwasmInstance} AND {@link precreatedPgwasm} — restore owns the store's
    * creation (`loadDataDir` is a create-time seed), so a caller-supplied instance conflicts (supplying either
@@ -2883,6 +2886,7 @@ async function createSyncClientInternal<const TRegistry extends SyncTableRegistr
     db: pgwasm,
     registry: options.registry,
     batchWriteUrl: options.batchWriteUrl,
+    ...(options.mutationReceipts ? { mutationReceipts: options.mutationReceipts } : {}),
     // pgxsinkit owns the local schema (and the `pgxsinkit_local_meta` marker table) unless the caller
     // supplied their own pgwasm — then the marker is never touched and recovery runs unconditionally.
     ownsMetaTable: !options.pgwasmInstance,

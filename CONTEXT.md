@@ -395,12 +395,10 @@ _Avoid_: "registry export" / "registry tables" — the registry is the spec, not
 things exported are the synced tables.
 
 **Restore**:
-Booting a client on a Store backup (`restoreFrom`), into a store that does not yet exist. A restored
-engine always boots offline, and journal rows recovered from the backup are quarantined, never
-auto-flushed — the write path has no mutation dedupe, so replaying them is not idempotent. Outbox
-rows recovered from a backup are NOT quarantined — they resume flushing normally, because event
-delivery is idempotent end-to-end (the event-id dedupe), which mutation replay is not. Catch-up
-after go-online is the ordinary read path, not a special mode.
+Booting a client on a Store backup (`restoreFrom`), into a store that does not yet exist. A restore
+with unconfirmed journal entries boots offline and quarantines them for review. A clean restore can resume online. A covered intent retains its durable receipt identity. A legacy write can
+have an ambiguous outcome after response loss. Outbox rows resume normal delivery using their event
+IDs. Catch-up uses the ordinary read path.
 _Avoid_: "import" — restore recreates a local store; loading a Data export into some Postgres is
 outside the client's vocabulary.
 
@@ -521,9 +519,8 @@ replacement engine. The ATTACH CLIENT owns it — the communication centre never
 sees RPC payloads (per-tab pipes are direct): new calls queue locally (bounded);
 pending ops are settled by OUTCOME — never-dispatched → `not-dispatched` (safe
 retry), dispatched read → safe repeat, dispatched mutation with a lost response
-→ `unknown` (inspect/reconcile, never auto-retried; there is no mutation-dedup
-key). Old-pipe pendings are settled the same way on pipe replacement, never
-replayed.
+→ `unknown`. Inspect the journal before acting: enqueueing again on the replacement worker assigns a
+new mutation ID. Old-pipe pendings are settled the same way on pipe replacement.
 _Avoid_: "the router buffers calls" (it cannot see them); a blanket "retryable"
 on relocation errors (a dispatched mutation's outcome is unknown).
 

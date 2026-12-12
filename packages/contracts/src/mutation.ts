@@ -2,6 +2,21 @@ import { z } from "zod";
 
 import { unixMicrosecondsSchema } from "./common";
 
+export const RECEIPTED_MUTATION_ID_PATTERN =
+  "^7067[0-9a-f]{4}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
+const receiptedMutationIdPattern = new RegExp(RECEIPTED_MUTATION_ID_PATTERN, "iu");
+
+/** The reserved UUIDv8 namespace identifies intents covered by durable mutation receipts v1. */
+export function isReceiptedMutationId(mutationId: string): boolean {
+  return receiptedMutationIdPattern.test(mutationId);
+}
+
+/** Retains 106 random bits while persisting the receipt contract in the mutation's identity. */
+export function generateReceiptedMutationId(): string {
+  const randomId = globalThis.crypto.randomUUID();
+  return `7067${randomId.slice(4, 14)}8${randomId.slice(15)}`;
+}
+
 export const mutationKindSchema = z.enum(["create", "update", "delete"]);
 /**
  * The full Mutation-journal status machine — every status a journal row can hold, including the two

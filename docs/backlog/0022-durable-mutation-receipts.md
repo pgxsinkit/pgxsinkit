@@ -1,12 +1,12 @@
 # 0022 — Durable receipts for mutation retries
 
-Status: candidate
+Status: promoted → [ADR 0066](../adr/0066-durable-mutation-receipts.md)
 
 Priority: high
 
 Opened: 2026-12-10
 
-A write can commit and its HTTP acknowledgement can be lost. The client keeps the mutation ID, but the server cannot generally answer whether it applied that ID. After exhausting its retry budget the client can quarantine a valid edit. Reapplying an earlier update can overwrite a subsequent edit or repeat a domain side effect. This affects routine offline use and limits what a generic **Retry** button can safely offer.
+A write can commit and its HTTP acknowledgement can be lost. On the legacy write routes the client keeps the mutation ID, but the server cannot generally answer whether it applied that ID. After exhausting its retry budget the client can quarantine a valid edit. Reapplying an earlier update can overwrite a subsequent edit or repeat a domain side effect. This affects routine offline use and limits what a generic **Retry** button can safely offer.
 
 ## Production incident
 
@@ -41,4 +41,4 @@ The immediate downstream recovery relies on the automatic-start handler recognis
 - Define the retention window, lookup cost and client behavior after expiry. Specify how a client knows the original dispatch was covered by the receipt contract. An absent receipt for a write made before rollout, or after pruning, can still be ambiguous. Decide which definitive refusals are retained and how current authorization is checked before an outcome is disclosed.
 - Prove response loss after commit, concurrent duplicate delivery, same ID with altered payload, rollback before commit, and retry after a later edit. Include an operation with an observable side effect.
 
-**Reopen trigger.** The production incident meets the trigger for design work. Promote this item before extending generic retry or automatic replay to writes whose handlers cannot independently recognise a committed request.
+**Reopen trigger.** A covered intent repeats a database effect, returns a different acknowledgement on replay, discloses a receipt after access is withdrawn, or requires pruning before all clients and backups have retired the intent.

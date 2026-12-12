@@ -28,6 +28,25 @@ deleted. There is no selectable backend, no strategy enum, and no per-table CRUD
    streams the row back with a server `updated_at_us` at least as new as the acked value — so the UI
    never flickers back to a stale value.
 
+### Recovering a lost acknowledgement
+
+A server can commit a write just before the connection drops. With durable mutation receipts enabled,
+retrying the original intent returns the acknowledgement recorded in that transaction, even if another
+actor has since edited or deleted the row. This includes the original server version. Two tabs can
+submit the same intent concurrently. The database applies its effects once.
+
+Enable the [server receipt routes](/start/deploying-the-server/#durable-mutation-receipts) first. Then
+set `mutationReceipts: "v1"` where the client mutation engine runs, on `createSyncClient` or
+`defineSyncWorker`. Keep `batchWriteUrl` pointing at the normal mutation endpoint. The engine sends
+new covered writes to `/api/mutations/receipts/v1` and atomic units to
+`/api/mutations/receipts/v1/unit`. A previously queued write keeps its original contract when you
+change the configuration.
+
+A retry must reuse the original identity and content. Generate a new mutation ID only for a new
+intent. Ordinary batches may contain requests with a stored receipt alongside unseen requests.
+Resubmit an atomic unit in full with the original membership and order. A submitted observation
+time in the payload also stays fixed, even if the time of the transport attempt changes.
+
 ### Bigint values across JSON
 
 Drizzle columns declared with `{ mode: "bigint" }` remain normal `bigint` values in typed client code.
@@ -132,7 +151,12 @@ Reconnection wakes convergence. If the connection drops after a request was disp
 the journal retains evidence of that attempt. Inspect the authoritative record before
 re-authoring a change whose delivery is uncertain.
 
-An app can offer a supervised retry for a specific create operation whose server handler
+For a covered standalone optimistic create, update or delete, the review API can retry the original
+intent after an ambiguous dispatch. Eligibility requires a matching journal entry with no other
+mutation for that entity. Ordinary flush can resume an eligible covered atomic unit after restart.
+It sends all members together and respects the retry delay. Restored or quarantined units stay under review.
+
+For legacy writes, an app can offer supervised retry for a specific create whose server handler
 is idempotent for the original entity ID and payload. Configure
 `allowQuarantinedMutationRetry` in the engine that owns the journal, including the worker
 entry when using a SharedWorker. The callback receives the saved table, entity key, operation

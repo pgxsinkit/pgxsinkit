@@ -6,6 +6,7 @@ export default defineConfig({
     "./packages/schema/src/schema.ts",
     "./packages/schema/src/integration.ts",
     "./packages/server/src/operations-log/schema.ts",
+    "./packages/server/src/mutations/receipt-schema.ts",
   ],
   out: "./infra/drizzle",
   dbCredentials: {

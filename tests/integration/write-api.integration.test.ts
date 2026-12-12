@@ -3,7 +3,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test"
 import { asc, count, eq, sql } from "drizzle-orm";
 import { bigint, jsonb, uuid, varchar } from "drizzle-orm/pg-core";
 
-import { defineSyncRegistry, defineSyncTable } from "@pgxsinkit/contracts";
+import {
+  batchMutationAckSchema,
+  defineSyncRegistry,
+  defineSyncTable,
+  generateReceiptedMutationId,
+  type MutationAck,
+  type MutationEnvelope,
+} from "@pgxsinkit/contracts";
 import {
   authorsTable,
   DEMO_JWT_ADMIN,
@@ -18,8 +25,15 @@ import {
   rlsTodosTable,
   todosTable,
 } from "@pgxsinkit/schema";
-import { createSyncServer, operationsLogRegclassTarget, operationsLogTable } from "@pgxsinkit/server";
-import { createServerDb, readIntegrationEnv } from "@pgxsinkit/test-utils";
+import {
+  applyMutationsWithReceipts,
+  createSyncServer,
+  MutationReceiptMismatchError,
+  mutationReceiptsTable,
+  operationsLogRegclassTarget,
+  operationsLogTable,
+} from "@pgxsinkit/server";
+import { createServerDb, readIntegrationEnv, waitFor } from "@pgxsinkit/test-utils";
 
 import { parseDemoAuthClaimsFromRequest } from "../../apps/write-api/src/demo-auth";
 import { installPlpgsqlBatchFunction } from "../../packages/server/src/mutations/plpgsql-apply";
@@ -1789,6 +1803,427 @@ describe("apply-function ACL + array columns (ADR-0054)", () => {
     expect(afterUpdate.map((row) => row.prefs)).toEqual([[]]);
   });
 });
+
+describe("durable mutation receipts over HTTP", () => {
+  const serverDb = createServerDb(demoSyncRegistry, env.databaseUrl);
+  let server!: ReturnType<typeof createSyncServer<typeof demoSyncRegistry>>;
+  let accessAllowed = true;
+  let authorizationChecks = 0;
+  let subject = DEMO_USER1_ID;
+
+  const buildServer = () =>
+    createSyncServer({
+      registry: demoSyncRegistry,
+      db: serverDb.db,
+      resolveAuthClaims: () => ({ role: "authenticated", sub: subject }),
+      mutationReceipts: {
+        authorize: () => {
+          authorizationChecks += 1;
+          return accessAllowed ? "receipt-integration" : null;
+        },
+      },
+    });
+
+  beforeAll(async () => {
+    server = buildServer();
+    await installPlpgsqlBatchFunction(server.drizzle, demoSyncRegistry);
+  });
+
+  beforeEach(async () => {
+    accessAllowed = true;
+    authorizationChecks = 0;
+    subject = DEMO_USER1_ID;
+    await server.drizzle.delete(todosTable);
+    await server.drizzle.delete(authorsTable);
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    await serverDb.close();
+  });
+
+  const post = (mutations: MutationEnvelope[], atomic = false) =>
+    server.request(atomic ? "/api/mutations/receipts/v1/unit" : "/api/mutations/receipts/v1", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mutations }),
+    });
+
+  it("refuses receipt IDs on legacy endpoints and legacy IDs on receipt endpoints", async () => {
+    for (const atomic of [false, true]) {
+      const mutation = receiptAuthorMutation();
+      const legacy = await server.request(atomic ? "/api/mutations/unit" : "/api/mutations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mutations: [mutation] }),
+      });
+      await expectResponseStatus(legacy, 409);
+      await expectResponseStatus(await post([{ ...mutation, mutationId: crypto.randomUUID() }], atomic), 409);
+    }
+    expect(await server.drizzle.select().from(authorsTable)).toHaveLength(0);
+  });
+
+  it("refuses a fully retained replay while the installed apply function has drifted", async () => {
+    const mutation = receiptAuthorMutation();
+    const original = await post([mutation]);
+    if (!original.ok) {
+      const diagnostics = await server.drizzle
+        .select({ reason: operationsLogTable.errorMessage })
+        .from(operationsLogTable)
+        .where(eq(operationsLogTable.mutationId, mutation.mutationId));
+      throw new Error(`First covered dispatch returned ${original.status}: ${JSON.stringify(diagnostics)}`);
+    }
+    await expectResponseStatus(original, 200);
+    const expected = await original.json();
+    const otherRegistryDb = createServerDb(fkSyncRegistry, env.databaseUrl);
+    try {
+      await installPlpgsqlBatchFunction(otherRegistryDb.db, fkSyncRegistry);
+      await expectResponseStatus(await post([mutation]), 503);
+    } finally {
+      await otherRegistryDb.close();
+      await installPlpgsqlBatchFunction(server.drizzle, demoSyncRegistry);
+    }
+    const replay = await post([mutation]);
+    await expectResponseStatus(replay, 200);
+    expect(await replay.json()).toEqual(expected);
+  });
+
+  it("returns the original acknowledgement after response loss, a later edit, and an API restart", async () => {
+    const mutation = receiptAuthorMutation();
+    const first = await post([mutation]);
+    await expectResponseStatus(first, 200);
+    // The response is observed only by the test server. The simulated client retries the same intent.
+    const original = await first.json();
+    await server.drizzle
+      .update(authorsTable)
+      .set({ name: "A later correction", updatedAtUs: 9_000_000_000_000_000n })
+      .where(eq(authorsTable.id, mutation.entityKey["id"]!));
+    await server.stop();
+    server = buildServer();
+
+    const replay = await post([{ ...mutation, clientTimestampUs: "2000000" }]);
+    await expectResponseStatus(replay, 200);
+    expect(await replay.json()).toEqual(original);
+    const [row] = await server.drizzle
+      .select()
+      .from(authorsTable)
+      .where(eq(authorsTable.id, mutation.entityKey["id"]!));
+    expect(row?.name).toBe("A later correction");
+    const logs = await server.drizzle
+      .select()
+      .from(operationsLogTable)
+      .where(eq(operationsLogTable.mutationId, mutation.mutationId));
+    expect(logs.filter((row) => row.status === "succeeded")).toHaveLength(1);
+  });
+
+  it("settles two concurrent tab deliveries with one effect and the same original acknowledgement", async () => {
+    const mutation = receiptAuthorMutation();
+    const responses = await Promise.all([post([mutation]), post([mutation])]);
+    for (const response of responses) await expectResponseStatus(response, 200);
+    expect(await responses[0]!.json()).toEqual(await responses[1]!.json());
+    const logs = await server.drizzle
+      .select()
+      .from(operationsLogTable)
+      .where(eq(operationsLogTable.mutationId, mutation.mutationId));
+    expect(logs.filter((row) => row.status === "succeeded")).toHaveLength(1);
+  });
+
+  it("checks current authorization before disclosing a retained receipt", async () => {
+    const mutation = receiptAuthorMutation();
+    await expectResponseStatus(await post([mutation]), 200);
+    accessAllowed = false;
+    const refused = await post([mutation]);
+    await expectResponseStatus(refused, 403);
+    expect(authorizationChecks).toBe(2);
+    expect(await refused.text()).not.toContain("serverUpdatedAtUs");
+  });
+
+  it("refuses changed content under an already applied mutation ID", async () => {
+    const mutation = receiptAuthorMutation();
+    await expectResponseStatus(await post([mutation]), 200);
+    const refused = await post([{ ...mutation, payload: { id: mutation.entityKey["id"], name: "Changed intent" } }]);
+    await expectResponseStatus(refused, 409);
+    const [row] = await server.drizzle
+      .select()
+      .from(authorsTable)
+      .where(eq(authorsTable.id, mutation.entityKey["id"]!));
+    expect(row?.name).toBe("Receipt author");
+  });
+
+  it("binds a shared authorization namespace to the authenticated actor", async () => {
+    const mutation = receiptAuthorMutation();
+    const first = await post([mutation]);
+    await expectResponseStatus(first, 200);
+    subject = crypto.randomUUID();
+    const otherActorMutation = { ...receiptAuthorMutation(), mutationId: mutation.mutationId };
+    const second = await post([otherActorMutation]);
+    await expectResponseStatus(second, 200);
+    expect(batchMutationAckSchema.parse(await second.json()).acks[0]?.entityKey).toEqual(otherActorMutation.entityKey);
+    const owners = await server.drizzle.select({ id: authorsTable.id, owner: authorsTable.ownerId }).from(authorsTable);
+    expect(owners).toContainEqual({ id: mutation.entityKey["id"]!, owner: DEMO_USER1_ID });
+    expect(owners).toContainEqual({ id: otherActorMutation.entityKey["id"]!, owner: subject });
+    const logs = await server.drizzle
+      .select()
+      .from(operationsLogTable)
+      .where(eq(operationsLogTable.mutationId, mutation.mutationId));
+    expect(logs.filter((row) => row.status === "succeeded")).toHaveLength(2);
+  });
+
+  it("combines a previously acknowledged member with a new member without repeating the first create", async () => {
+    const first = receiptAuthorMutation();
+    const second = receiptAuthorMutation();
+    const original = await post([first]);
+    await expectResponseStatus(original, 200);
+    const originalAck = ((await original.json()) as { acks: MutationAck[] }).acks[0];
+    const resumed = await post([first, second]);
+    await expectResponseStatus(resumed, 200);
+    const body = (await resumed.json()) as { acks: MutationAck[] };
+    expect(body.acks).toHaveLength(2);
+    expect(body.acks[0]).toEqual(originalAck);
+    expect(body.acks[1]?.status).toBe("acked");
+    expect(await server.drizzle.select().from(authorsTable)).toHaveLength(2);
+  });
+
+  it("replays an entire authoritative unit after its rows have been deleted", async () => {
+    const mutations = [receiptAuthorMutation(), receiptAuthorMutation()];
+    const first = await post(mutations, true);
+    await expectResponseStatus(first, 200);
+    const original = await first.json();
+    await server.drizzle.delete(authorsTable);
+
+    const replay = await post(mutations, true);
+    await expectResponseStatus(replay, 200);
+    expect(await replay.json()).toEqual(original);
+    expect(await server.drizzle.select().from(authorsTable)).toHaveLength(0);
+    await expectResponseStatus(await post([mutations[0]!], true), 409);
+  });
+
+  it("rolls back the entire authoritative unit and retains a definitive refusal after its blocker is removed", async () => {
+    const first = receiptAuthorMutation();
+    const second = receiptAuthorMutation();
+    await server.drizzle.insert(authorsTable).values({ id: second.entityKey["id"]!, name: "Existing row" });
+    const refused = await post([first, second], true);
+    await expectResponseStatus(refused, 200);
+    expect((await readFirstAck(refused)).status).toBe("rejected");
+    const originalRefusal = await refused.json();
+    expect(
+      await server.drizzle.select().from(authorsTable).where(eq(authorsTable.id, first.entityKey["id"]!)),
+    ).toHaveLength(0);
+    await server.drizzle.delete(authorsTable);
+    const retry = await post([first, second], true);
+    await expectResponseStatus(retry, 200);
+    expect(await retry.json()).toEqual(originalRefusal);
+    expect(await server.drizzle.select().from(authorsTable)).toHaveLength(0);
+  });
+});
+
+describe("durable receipts around consumer-defined transactional effects", () => {
+  const serverDb = createServerDb(demoSyncRegistry, env.databaseUrl);
+  const db = serverDb.db;
+
+  afterAll(async () => {
+    await serverDb.close();
+  });
+
+  it("commits a consumer effect once for concurrent duplicates and preserves the original server version", async () => {
+    const mutation = receiptAuthorMutation();
+    const scope = crypto.randomUUID();
+    await db.insert(authorsTable).values({ id: mutation.entityKey["id"]!, name: "Initial" });
+    let enterCallback!: () => void;
+    let releaseCallback!: () => void;
+    const callbackEntered = new Promise<void>((resolve) => {
+      enterCallback = resolve;
+    });
+    const callbackReleased = new Promise<void>((resolve) => {
+      releaseCallback = resolve;
+    });
+    const apply = () =>
+      db.transaction((tx) =>
+        applyMutationsWithReceipts(tx, { scope, mutations: [mutation] }, async (pending) => {
+          await tx
+            .update(authorsTable)
+            .set({ name: sql`${authorsTable.name} || ${"!"}` })
+            .where(eq(authorsTable.id, mutation.entityKey["id"]!));
+          enterCallback();
+          await callbackReleased;
+          return pending.map((entry) => receiptAck(entry));
+        }),
+      );
+
+    const firstDelivery = apply();
+    await Promise.race([callbackEntered, firstDelivery]);
+    const secondDelivery = apply();
+    try {
+      await waitFor(
+        async () => {
+          const waiting = await db.execute<{ waiting: boolean }>(sql`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_locks WHERE locktype = ${"advisory"} AND NOT granted
+          ) AS "waiting"
+        `);
+          expect(waiting[0]?.waiting).toBe(true);
+        },
+        { timeoutMs: 5000, intervalMs: 20 },
+      );
+    } finally {
+      releaseCallback();
+    }
+    const [first, second] = await Promise.all([firstDelivery, secondDelivery]);
+    expect(first).toEqual(second);
+    expect(first[0]?.serverUpdatedAtUs).toBe("123456789");
+    const [row] = await db.select().from(authorsTable).where(eq(authorsTable.id, mutation.entityKey["id"]!));
+    expect(row?.name).toBe("Initial!");
+    await db.delete(authorsTable).where(eq(authorsTable.id, mutation.entityKey["id"]!));
+    expect(await apply()).toEqual(first);
+    expect(await db.select().from(authorsTable).where(eq(authorsTable.id, mutation.entityKey["id"]!))).toHaveLength(0);
+  });
+
+  it("rolls back both the effect and receipt when the outer transaction fails", async () => {
+    const mutation = receiptAuthorMutation();
+    const scope = crypto.randomUUID();
+    await db.insert(authorsTable).values({ id: mutation.entityKey["id"]!, name: "Initial" });
+    await expect(
+      db.transaction(async (tx) => {
+        await applyMutationsWithReceipts(tx, { scope, mutations: [mutation] }, async (pending) => {
+          await tx
+            .update(authorsTable)
+            .set({ name: "Uncommitted" })
+            .where(eq(authorsTable.id, mutation.entityKey["id"]!));
+          return pending.map((entry) => receiptAck(entry));
+        });
+        throw new Error("Rollback after apply");
+      }),
+    ).rejects.toThrow("Rollback after apply");
+    const [beforeRetry] = await db.select().from(authorsTable).where(eq(authorsTable.id, mutation.entityKey["id"]!));
+    expect(beforeRetry?.name).toBe("Initial");
+    await db.transaction((tx) =>
+      applyMutationsWithReceipts(tx, { scope, mutations: [mutation] }, async (pending) => {
+        await tx
+          .update(authorsTable)
+          .set({ name: "Committed retry" })
+          .where(eq(authorsTable.id, mutation.entityKey["id"]!));
+        return pending.map((entry) => receiptAck(entry));
+      }),
+    );
+    const [afterRetry] = await db.select().from(authorsTable).where(eq(authorsTable.id, mutation.entityKey["id"]!));
+    expect(afterRetry?.name).toBe("Committed retry");
+  });
+
+  it("keeps different authorization scopes independent for the same mutation ID", async () => {
+    const mutation = receiptAuthorMutation();
+    const id = mutation.entityKey["id"]!;
+    await db.insert(authorsTable).values({ id, name: "Initial" });
+    for (const scope of [crypto.randomUUID(), crypto.randomUUID()]) {
+      await db.transaction((tx) =>
+        applyMutationsWithReceipts(tx, { scope, mutations: [mutation] }, async (pending) => {
+          await tx
+            .update(authorsTable)
+            .set({ name: sql`${authorsTable.name} || ${"!"}` })
+            .where(eq(authorsTable.id, id));
+          return pending.map((entry) => receiptAck(entry));
+        }),
+      );
+    }
+    const [row] = await db.select().from(authorsTable).where(eq(authorsTable.id, id));
+    expect(row?.name).toBe("Initial!!");
+  });
+
+  it("binds receipts to semantic content and atomic membership while allowing a regenerated transport timestamp", async () => {
+    const mutation = receiptAuthorMutation();
+    const scope = crypto.randomUUID();
+    const apply = (mutations: MutationEnvelope[], atomic = false) =>
+      db.transaction((tx) =>
+        applyMutationsWithReceipts(tx, { scope, mutations, atomic }, async (pending) =>
+          pending.map((entry) => receiptAck(entry)),
+        ),
+      );
+    const original = await apply([mutation]);
+    expect(
+      await apply([
+        {
+          ...mutation,
+          clientTimestampUs: "9999999",
+          payload: { name: "Receipt author", id: mutation.entityKey["id"] },
+        },
+      ]),
+    ).toEqual(original);
+    await expect(
+      apply([{ ...mutation, payload: { id: mutation.entityKey["id"], name: "Changed" } }]),
+    ).rejects.toBeInstanceOf(MutationReceiptMismatchError);
+    await expect(apply([mutation], true)).rejects.toBeInstanceOf(MutationReceiptMismatchError);
+  });
+
+  it("prevents a differently cased mutation ID from repeating an effect", async () => {
+    const mutation = receiptAuthorMutation();
+    const scope = crypto.randomUUID();
+    const id = mutation.entityKey["id"]!;
+    await db.insert(authorsTable).values({ id, name: "Initial" });
+    const apply = (entry: MutationEnvelope) =>
+      db.transaction((tx) =>
+        applyMutationsWithReceipts(tx, { scope, mutations: [entry] }, async (pending) => {
+          await tx
+            .update(authorsTable)
+            .set({ name: sql`${authorsTable.name} || ${"!"}` })
+            .where(eq(authorsTable.id, id));
+          return pending.map((item) => receiptAck(item));
+        }),
+      );
+    const original = await apply(mutation);
+    // UUIDs have the same identity regardless of the letter case in their JSON spelling.
+    const replay = await apply({ ...mutation, mutationId: mutation.mutationId.toUpperCase() }).then(
+      (acks) => ({ acks, error: null }),
+      (error: unknown) => ({ acks: null, error }),
+    );
+    if (replay.acks) expect(replay.acks).toEqual(original);
+    else expect(replay.error).toBeInstanceOf(MutationReceiptMismatchError);
+    const [row] = await db.select().from(authorsTable).where(eq(authorsTable.id, id));
+    expect(row?.name).toBe("Initial!");
+  });
+
+  it("keeps the receipt ledger inaccessible to browser roles, including TRUNCATE", async () => {
+    for (const role of ["anon", "authenticated"]) {
+      for (const operation of ["read", "truncate"]) {
+        const refusal = await db
+          .transaction(async (tx) => {
+            // SET ROLE and TRUNCATE have no Drizzle query-builder equivalents.
+            await tx.execute(sql`SET LOCAL ROLE ${sql.identifier(role)}`);
+            if (operation === "read") await tx.select().from(mutationReceiptsTable);
+            else await tx.execute(sql`TRUNCATE TABLE ${mutationReceiptsTable}`);
+          })
+          .then(
+            () => null,
+            (reason: unknown) => reason,
+          );
+        expect(refusal).not.toBeNull();
+        expect(collectErrorChainText(refusal)).toMatch(/permission denied for (schema|table)/i);
+      }
+    }
+  });
+});
+
+function receiptAuthorMutation(): MutationEnvelope {
+  const id = crypto.randomUUID();
+  return {
+    tableName: "authors",
+    entityKey: { id },
+    mutationId: generateReceiptedMutationId(),
+    mutationSeq: 1,
+    kind: "create",
+    payload: { id, name: "Receipt author" },
+    clientTimestampUs: "1000000",
+  };
+}
+
+function receiptAck(mutation: MutationEnvelope): MutationAck {
+  return {
+    tableName: mutation.tableName,
+    entityKey: mutation.entityKey,
+    mutationId: mutation.mutationId,
+    mutationSeq: mutation.mutationSeq,
+    status: "acked",
+    serverUpdatedAtUs: "123456789",
+  };
+}
 
 async function readOperationsLogRowCount(
   server: ReturnType<typeof createSyncServer<typeof demoSyncRegistry>>,

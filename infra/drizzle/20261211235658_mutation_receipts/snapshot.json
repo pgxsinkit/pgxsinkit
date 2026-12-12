@@ -1,0 +1,136 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "fa724ff4-4d32-4420-937f-10643b3717a1",
+  "prevIds": ["8521c223-b287-4d8b-ae7f-8c129d6e1871"],
+  "footprints": [
+    {
+      "statementType": "create_schema",
+      "statementTarget": ["schema", "pgxsinkit_private"],
+      "writes": ["s|sch|pgxsinkit_private", "n|sch|pgxsinkit_private", "e|sch|pgxsinkit_private"]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "pgxsinkit_private", "pgxsinkit_mutation_receipts"],
+      "writes": [
+        "s|tbl|pgxsinkit_private.pgxsinkit_mutation_receipts",
+        "n|tbl|pgxsinkit_private.pgxsinkit_mutation_receipts",
+        "e|tbl|pgxsinkit_private.pgxsinkit_mutation_receipts",
+        "n|rel|pgxsinkit_private.pgxsinkit_mutation_receipts",
+        "n|type|pgxsinkit_private.pgxsinkit_mutation_receipts",
+        "n|rel|pgxsinkit_private.pgxsinkit_mutation_receipts_pkey"
+      ],
+      "reads": ["n|sch|pgxsinkit_private"]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "name": "pgxsinkit_private",
+        "entityType": "schemas"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "pgxsinkit_private",
+        "name": "pgxsinkit_mutation_receipts",
+        "isRlsEnabled": true,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "pgxsinkit_private",
+        "table": "pgxsinkit_mutation_receipts",
+        "name": "scope_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "pgxsinkit_private",
+        "table": "pgxsinkit_mutation_receipts",
+        "name": "mutation_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "pgxsinkit_private",
+        "table": "pgxsinkit_mutation_receipts",
+        "name": "intent_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "pgxsinkit_private",
+        "table": "pgxsinkit_mutation_receipts",
+        "name": "acknowledgement",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "pgxsinkit_private",
+        "table": "pgxsinkit_mutation_receipts",
+        "name": "recorded_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "pgxsinkit_private",
+        "table": "pgxsinkit_mutation_receipts",
+        "name": "pgxsinkit_mutation_receipts_pkey",
+        "columns": ["scope_hash", "mutation_id"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

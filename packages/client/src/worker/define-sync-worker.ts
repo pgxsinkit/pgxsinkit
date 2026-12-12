@@ -156,6 +156,8 @@ export interface DefineSyncWorkerOptions<TRegistry extends SyncTableRegistry> {
   /** The edge that serves durable-streams reads. */
   streamBaseUrl: string;
   batchWriteUrl: string;
+  /** Receipt contract for newly authored mutations. Persisted intents retain their original contract. */
+  mutationReceipts?: "v1";
   /** Static headers on every read + write request (e.g. a gateway `apikey`). See `createSyncClient`. */
   requestHeaders?: Record<string, string>;
   /** Write-only headers merged over {@link requestHeaders} (e.g. region/DB-affinity). See `createSyncClient`. */
@@ -774,6 +776,7 @@ export function defineSyncWorker<const TRegistry extends SyncTableRegistry>(
       controlPlaneUrl: options.controlPlaneUrl,
       streamBaseUrl: options.streamBaseUrl,
       batchWriteUrl: options.batchWriteUrl,
+      ...(options.mutationReceipts ? { mutationReceipts: options.mutationReceipts } : {}),
       storePath,
       // Re-stamp the internal testing marker (ADR-0036) so `createSyncClient`'s option handling selects the
       // memory backend on its fallback create and/or bypasses the BYO refusal for an injected test store —
